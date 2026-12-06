@@ -50,6 +50,23 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     boolean fromRemote = true;
     // Chạy từ file ID local (Run Local Product): không phụ thuộc socket extension, không ban signature
     boolean isLocalRun = false;
+    // Run Local Product: region/locale đọc từ sheet Config của file ID (mặc định US / en_US)
+    String localRegion = "US";
+    String localLocale = "en_US";
+
+    public void setLocalRegionLocale(String region, String locale) {
+        if (region != null && !region.isEmpty()) this.localRegion = region;
+        if (locale != null && !locale.isEmpty()) this.localLocale = locale;
+    }
+
+    // Cache local tách theo region/locale để đổi region không dùng nhầm dữ liệu cũ
+    private String getKeyCache(AliexStoreInfo aliexStoreInfo) {
+        String key = aliexStoreInfo.getKeyCache(toolParams);
+        return isLocalRun ? key + "_" + localRegion + "_" + localLocale : key;
+    }
+
+    // Thế hệ chạy lúc tạo thread (xem CrawlExecutor.runGeneration)
+    final int runGeneration = CrawlExecutor.getRunGeneration();
 
     public ProcessCrawlRapidNoCrawlThread(
             BaseStoreOrderInfo baseStoreOrderInfo,
@@ -103,6 +120,17 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
     public boolean isStop = false;
 
+    /**
+     * Đẩy trạng thái page lên UI. Thread thuộc lần chạy đã bị Stop thì không đẩy nữa,
+     * tránh ghi đè trạng thái của lần chạy lại cùng page (UI tự đánh dấu Stop khi bấm Stop).
+     */
+    private void pushState(String signature, String pageNumber, String status) {
+        if (runGeneration != CrawlExecutor.getRunGeneration()) {
+            return;
+        }
+        crawlProcessListener.onPushState(signature, pageNumber, status);
+    }
+
     int successCount = 0;
     int totalCount = 0;
     boolean isHasShip = false;
@@ -123,7 +151,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             checkSignature = null;
         }
         if (!StringUtils.isEmpty(checkSignature)) {
-            crawlProcessListener.onPushState(signature, pageNumber, checkSignature);
+            pushState(signature, pageNumber, checkSignature);
             return;
         }
         try {
@@ -137,7 +165,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             if (configInfo == null) {
                 isStop = true;
 //                DialogUtil.showInfoMessage(null, "Lỗi hệ thống! Vui lòng kiểm tra kết nối mạng hoặc báo người quản trị!");
-                crawlProcessListener.onPushState(signature, pageNumber, "Disconnect");
+                pushState(signature, pageNumber, "Disconnect");
                 return;
             }
 
@@ -181,7 +209,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             aliexStoreInfo.setStoreSign(signature);
 //            crawlProcessListener.onStartProcess(aliexStoreInfo.getStoreSign(), aliexStoreInfo.info);
             processStoreInfoSvs.processStoreInfo(aliexStoreInfo);
-            crawlProcessListener.onPushState(signature, pageNumber, "...");
+            pushState(signature, pageNumber, "...");
 //            GetAliexProductsReq getAliexProductsReq = new GetAliexProductsReq(
 //                    computerSerial,
 //                    signature,
@@ -207,7 +235,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 //                System.out.println("" + ex.getMessage());
 //            }
             if (result) {
-                crawlProcessListener.onPushState(signature, pageNumber, "Done");
+                pushState(signature, pageNumber, "Done");
                 Utils.removeSignatureCache(signature, pageNumber);
             }
 //            crawlProcessListener.onFinishPage(aliexStoreInfo.getStoreSign());
@@ -222,16 +250,36 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         }
     }
 
-    public TransformCrawlResponse getProductDetail(String productId, AliexStoreInfo aliexStoreInfo) throws Exception {
-        TransformRapidDataReq transformRapidDataReq = new TransformRapidDataReq(
+    /**
+     * Tạo request lấy chi tiết sản phẩm.
+     * Run Local Product: server chỉ trả storeInfo khi storeSign có dạng "<keyword>_US_EN" hoặc "<keyword>_SA_EN"
+     * (xem extractRegionAndLanguage phía server), nên thêm hậu tố vào storeSign gửi lên API.
+     * Signature dùng cho UI, thư mục và file xuất ra vẫn giữ nguyên.
+     */
+    private TransformRapidDataReq buildProductRequest(String productId, AliexStoreInfo aliexStoreInfo) {
+        TransformRapidDataReq req = new TransformRapidDataReq(
                 productId,
                 "USD",
-                aliexStoreInfo.region,
-                Configs.regionMap.get(aliexStoreInfo.region),
+                isLocalRun ? localRegion : aliexStoreInfo.region,
+                isLocalRun ? localLocale : Configs.regionMap.get(aliexStoreInfo.region),
                 "newpltool",
                 aliexStoreInfo,
                 toolParams
         );
+        req.runLocal = isLocalRun;
+        if (isLocalRun && req.toolAndStoreInfo != null) {
+            String sign = req.toolAndStoreInfo.storeSign;
+            if (sign != null && !sign.endsWith("_US_EN") && !sign.endsWith("_SA_EN")) {
+                // Server chỉ chấp nhận hậu tố _US_EN / _SA_EN; region khác dùng _US_EN để vẫn lấy được storeInfo
+                String suffix = "SA".equalsIgnoreCase(localRegion) ? "_SA_EN" : "_US_EN";
+                req.toolAndStoreInfo.storeSign = sign + suffix;
+            }
+        }
+        return req;
+    }
+
+    public TransformCrawlResponse getProductDetail(String productId, AliexStoreInfo aliexStoreInfo) throws Exception {
+        TransformRapidDataReq transformRapidDataReq = buildProductRequest(productId, aliexStoreInfo);
         
         return StringUtils.isEmpty(Configs.template) ?
                 ApiCall.getInstance().getOldTemplateProduct(transformRapidDataReq) :
@@ -239,8 +287,8 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     }
 
     public boolean processNewFormatFlow(List<String> items, AliexStoreInfo aliexStoreInfo) throws Exception {
-        if (isStop || CrawlExecutor.isStop) {
-            crawlProcessListener.onPushState(
+        if (isStop || CrawlExecutor.isStopRequested(runGeneration)) {
+            pushState(
                     signature,
                     pageNumber,
                     "Stop"
@@ -254,15 +302,15 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         int page = Integer.parseInt(pageNumber);
         ArrayList<TransformCrawlResponse> listResults = new ArrayList<>();
         
-        String keyCache = aliexStoreInfo.getKeyCache(toolParams);
+        String keyCache = getKeyCache(aliexStoreInfo);
 
         HashMap<String, RapidStoreSeller> hashMapStore = new HashMap<>();
 
         for (int j = 0; j < size; j++) {
             boolean socketLost = !isLocalRun && !SocketManager.getInstance().isConnected();
-            if (isStop || CrawlExecutor.isStop || socketLost) {
+            if (isStop || CrawlExecutor.isStopRequested(runGeneration) || socketLost) {
                 String updateStatus = socketLost ? "Disconnect" : "Stop";
-                crawlProcessListener.onPushState(
+                pushState(
                         signature,
                         pageNumber,
                         updateStatus
@@ -274,15 +322,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             TransformCrawlResponse res = CacheSvs.getInstance().getProductResFromCache(productId, keyCache);
             if (res == null) {
                 crawlCount++;
-                TransformRapidDataReq transformRapidDataReq = new TransformRapidDataReq(
-                        productId,
-                        "USD",
-                        aliexStoreInfo.region,
-                        Configs.regionMap.get(aliexStoreInfo.region),
-                        "newpltool",
-                        aliexStoreInfo,
-                        toolParams
-                );
+                TransformRapidDataReq transformRapidDataReq = buildProductRequest(productId, aliexStoreInfo);
                 try {
                     TransformCrawlResponse data = ApiCall.getInstance().getNewTemplateProduct(transformRapidDataReq);
                     if (data.isSuccess()) {
@@ -332,7 +372,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                             System.out.println("" + ex.getMessage());
                         }
                         CrawlExecutor.addSignatureToBanned(signature);
-                        crawlProcessListener.onPushState(signature, pageNumber, "Post.");
+                        pushState(signature, pageNumber, "Post.");
                         return false;
                     }
                     processStoreInfoSvs.processErrorProducts(productId, aliexStoreInfo.getStoreSign(), page, e.getMessage());
@@ -352,7 +392,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 }
             }
             if (!isStop) {
-                crawlProcessListener.onPushState(
+                pushState(
                         signature,
                         pageNumber,
                         processStoreInfoSvs.getPercentProcess(size, j) + "%"
@@ -372,7 +412,8 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 aliexPageInfo,
                 listResults,
                 page,
-                aliexStoreInfo
+                aliexStoreInfo,
+                isLocalRun
         ));
 
         UpdateCrawlSignatureReq updateCrawlSignatureReq = new UpdateCrawlSignatureReq(
@@ -405,7 +446,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             System.out.println("" + ex.getMessage());
         }
 
-        crawlProcessListener.onPushState(
+        pushState(
                 signature,
                 pageNumber,
                 processStoreInfoSvs.getStatusWithFixedPercent(aliexStoreInfo.getStoreSign(), page, aliexStoreInfo.totalPage, 100, size)
@@ -416,8 +457,8 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     }
 
     public boolean processOldFlow(List<String> getPageGGProducts, AliexStoreInfo aliexStoreInfo) throws Exception {
-        if (isStop || CrawlExecutor.isStop) {
-            crawlProcessListener.onPushState(
+        if (isStop || CrawlExecutor.isStopRequested(runGeneration)) {
+            pushState(
                     signature,
                     pageNumber,
                     "Stop"
@@ -426,7 +467,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         }
 
         if (getPageGGProducts == null) {
-            crawlProcessListener.onPushState(
+            pushState(
                     signature,
                     pageNumber,
                     "Stop"
@@ -441,13 +482,13 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
         Gson gson = new Gson();
 
-        String keyCache = aliexStoreInfo.getKeyCache(toolParams);
+        String keyCache = getKeyCache(aliexStoreInfo);
 
         HashMap<String, RapidStoreSeller> hashMapStore = new HashMap<>();
 
         for (int j = 0; j < size; j++) {
-            if (isStop || CrawlExecutor.isStop) {
-                crawlProcessListener.onPushState(
+            if (isStop || CrawlExecutor.isStopRequested(runGeneration)) {
+                pushState(
                         signature,
                         pageNumber,
                         "Stop"
@@ -458,15 +499,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             TransformCrawlResponse res = CacheSvs.getInstance().getProductResFromCache(productId, keyCache);
             if (res == null) {
                 crawlCount++;
-                TransformRapidDataReq transformRapidDataReq = new TransformRapidDataReq(
-                        productId,
-                        "USD",
-                        aliexStoreInfo.region,
-                        Configs.regionMap.get(aliexStoreInfo.region),
-                        "newpltool",
-                        aliexStoreInfo,
-                        toolParams
-                );
+                TransformRapidDataReq transformRapidDataReq = buildProductRequest(productId, aliexStoreInfo);
 
                 try {
                     TransformCrawlResponse data = ApiCall.getInstance().getOldTemplateProduct(transformRapidDataReq);
@@ -479,7 +512,8 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                                 data,
                                 aliexStoreInfo,
                                 page,
-                                aliexStoreInfo.getStoreSign()
+                                aliexStoreInfo.getStoreSign(),
+                                isLocalRun
                         );
                         if (data.storeInfo != null && !StringUtils.isEmpty(data.storeInfo.sellerId)) {
                             if (!hashMapStore.containsKey(data.storeInfo.sellerId)) {
@@ -521,7 +555,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                             System.out.println("" + ex.getMessage());
                         }
                         CrawlExecutor.addSignatureToBanned(signature);
-                        crawlProcessListener.onPushState(
+                        pushState(
                                 signature,
                                 pageNumber,
                                 "Post."
@@ -537,7 +571,8 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                             res,
                             aliexStoreInfo,
                             page,
-                            aliexStoreInfo.getStoreSign()
+                            aliexStoreInfo.getStoreSign(),
+                            isLocalRun
                     );
 
                     if (res.storeInfo != null && !StringUtils.isEmpty(res.storeInfo.sellerId)) {
@@ -549,7 +584,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             }
 
             if (!isStop) {
-                crawlProcessListener.onPushState(
+                pushState(
                         signature,
                         pageNumber,
                         processStoreInfoSvs.getPercentProcess(size, j) + "%"
@@ -565,7 +600,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 //        processStoreInfoSvs.processPageInfo(aliexPageInfo);
         ExportFileExecutor.executeThread(new ExportFileOldFlowThread(aliexPageInfo, processStoreInfoSvs));
 
-        crawlProcessListener.onPushState(
+        pushState(
                 signature,
                 pageNumber,
                 "Done"

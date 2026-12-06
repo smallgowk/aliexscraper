@@ -15,8 +15,11 @@ public class ExportFileNewFlowThread extends Thread {
     private ArrayList<TransformCrawlResponse> listResults;
     private String cagetory;
     private ProcessStoreInfoSvs processStoreInfoSvs;
+    // Run Local Product: xuất thêm thông tin store (storeId, storeAge, ...)
+    private boolean includeStoreInfo;
 
-    public ExportFileNewFlowThread(ProcessStoreInfoSvs processStoreInfoSvs, AliexPageInfo aliexPageInfo, ArrayList<TransformCrawlResponse> listResults, int page, AliexStoreInfo aliexStoreInfo) {
+    public ExportFileNewFlowThread(ProcessStoreInfoSvs processStoreInfoSvs, AliexPageInfo aliexPageInfo, ArrayList<TransformCrawlResponse> listResults, int page, AliexStoreInfo aliexStoreInfo, boolean includeStoreInfo) {
+        this.includeStoreInfo = includeStoreInfo;
         this.processStoreInfoSvs = processStoreInfoSvs;
         this.aliexPageInfo = aliexPageInfo;
         this.listResults = listResults;
@@ -28,7 +31,7 @@ public class ExportFileNewFlowThread extends Thread {
     @Override
     public void run() {
         try {
-            processStoreInfoSvs.processPageInfoNew(aliexStoreInfo, aliexPageInfo, page, listResults);
+            processStoreInfoSvs.processPageInfoNew(aliexStoreInfo, aliexPageInfo, page, listResults, includeStoreInfo);
         } catch (Exception ex) {
             ex.printStackTrace();
         }

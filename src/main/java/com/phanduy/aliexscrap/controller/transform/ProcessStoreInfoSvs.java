@@ -372,10 +372,20 @@ public class ProcessStoreInfoSvs {
     }
     
     public void processRapidProduct(String id, TransformCrawlResponse res, AliexStoreInfo aliexStoreInfo, int pageIndex, String storeSign) {
+        processRapidProduct(id, res, aliexStoreInfo, pageIndex, storeSign, false);
+    }
+
+    /**
+     * @param includeStoreInfo true (Run Local Product): gắn thông tin store vào dòng đầu tiên của sản phẩm
+     */
+    public void processRapidProduct(String id, TransformCrawlResponse res, AliexStoreInfo aliexStoreInfo, int pageIndex, String storeSign, boolean includeStoreInfo) {
         ArrayList<ProductAmz> listProductAmz = ProcessTransformAliexToAmz.transformRapid(
                 res,
                 aliexStoreInfo
         );
+        if (includeStoreInfo && listProductAmz != null && !listProductAmz.isEmpty()) {
+            listProductAmz.get(0).setExtraCellValues(ExcelUtils.buildStoreInfoValues(res.storeInfo));
+        }
         String key = genKey(ComputerIdentifier.diskSerial, storeSign, pageIndex);
         if (listProductAmz != null) {
             if (!mapProducts.containsKey(key)) {
@@ -547,6 +557,10 @@ public class ProcessStoreInfoSvs {
     }
 
     public void processPageInfoNew(AliexStoreInfo aliexStoreInfo, AliexPageInfo aliexPageInfo, int page, ArrayList<TransformCrawlResponse> listResults) {
+        processPageInfoNew(aliexStoreInfo, aliexPageInfo, page, listResults, false);
+    }
+
+    public void processPageInfoNew(AliexStoreInfo aliexStoreInfo, AliexPageInfo aliexPageInfo, int page, ArrayList<TransformCrawlResponse> listResults, boolean includeStoreInfo) {
         String localImageFolder = aliexStoreInfo.getLocalImageFolder();
         if (localImageFolder != null && Configs.downloadAllImage == 1) {
             for (TransformCrawlResponse response : listResults) {
@@ -557,7 +571,7 @@ public class ProcessStoreInfoSvs {
 
         String fileName = genExcelFileNameWithPage(aliexStoreInfo, page);
         try {
-            ExcelUtils.saveListProductsToExcelNew(listResults, fileName, Configs.excelSampleFilePath, aliexStoreInfo, false);
+            ExcelUtils.saveListProductsToExcelNew(listResults, fileName, Configs.excelSampleFilePath, aliexStoreInfo, false, includeStoreInfo);
         } catch (EncryptedDocumentException | InvalidFormatException | IOException ex) {
             java.util.logging.Logger.getLogger(ProcessPageDataSvs.class.getName()).log(Level.SEVERE, null, ex);
         }

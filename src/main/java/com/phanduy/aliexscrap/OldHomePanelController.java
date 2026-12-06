@@ -150,6 +150,10 @@ public class OldHomePanelController {
 
     private SocketManager socketManager;
     private boolean isRunning = false;
+    // Trạng thái Run Local Product (chạy khi chưa bấm Start)
+    private boolean isLocalRunning = false;
+    private int localRunId = 0;
+    private int localPendingTasks = 0;
     private boolean isFirstConnection = true; // Flag để phân biệt kết nối lần đầu và reconnect
     private SocketManager.SocketCallback socketCallback; // Lưu reference để có thể unregister
     private boolean isNetworkAvailable = true; // Trạng thái mạng
@@ -453,6 +457,9 @@ public class OldHomePanelController {
 
         CrawlExecutor.initExecutor(checkInfoResponse.getMaxThreads());
         ExportFileExecutor.initExecutor(1);
+
+        // License hợp lệ: cho phép Run Local Product mà không cần bấm Start
+        fetchButton.setDisable(isLocalRunning);
         
         System.out.println("App info updated: remainRequest=" + checkInfoResponse.getRemainRequest() + 
                           ", owner=" + checkInfoResponse.getOwner());
@@ -746,6 +753,9 @@ public class OldHomePanelController {
         crawlTaskMap.clear();
         clearButton.setDisable(true);
         CrawlExecutor.shutdownNow();
+        if (isLocalRunning) {
+            exitLocalRunningState(null);
+        }
     }
     
     /**
@@ -754,6 +764,10 @@ public class OldHomePanelController {
      */
     private void clearTasksAndReloadCache() {
         Platform.runLater(() -> {
+            // Đang Run Local Product: không xoá task local / không kéo extension cache vào
+            if (isLocalRunning) {
+                return;
+            }
             if (!crawlTaskList.isEmpty()) {
                 // Clear các task không phải Done
                 crawlTaskList.removeIf(task -> !"Done".equals(task.getProgress()));
@@ -950,6 +964,10 @@ public class OldHomePanelController {
 
     @FXML
     private void onFetchProductIdsFile() {
+        if (!prepareRunSettings()) {
+            return;
+        }
+
         String productIdsFilePath = productIdsField.getText();
         
         if (StringUtils.isEmpty(productIdsFilePath)) {
@@ -973,8 +991,29 @@ public class OldHomePanelController {
                 return;
             }
 
+            // Chỉ quản lý Stop riêng khi chưa bấm Start (không ở chế độ socket)
+            boolean manageLocal = !isRunning;
+            Runnable onDone = null;
+            if (manageLocal) {
+                localRunId++;
+                localPendingTasks = 0;
+                final int runId = localRunId;
+                onDone = () -> Platform.runLater(() -> onLocalTaskDone(runId));
+            }
+
+            String[] regionLocale = ExcelReader.readLocalRunRegionLocale(productIdsFilePath);
+            System.out.println("Run Local Product region=" + regionLocale[0] + " locale=" + regionLocale[1]);
+
+            int submitted = 0;
             for (ProductPage productPage : pages) {
-                startCrawling("Local_" + fileName, null, productPage.getPageNumber(), productPage.getIds(), false, true);
+                if (startCrawling("Local_" + fileName, null, productPage.getPageNumber(), productPage.getIds(), false, true, onDone, regionLocale[0], regionLocale[1])) {
+                    submitted++;
+                }
+            }
+
+            if (manageLocal && submitted > 0) {
+                localPendingTasks += submitted;
+                enterLocalRunningState();
             }
         } catch (Exception e) {
             AlertUtil.showError("Error", "Failed to read product IDs file: " + e.getMessage());
@@ -1201,6 +1240,103 @@ public class OldHomePanelController {
         return instance;
     }
 
+    /**
+     * Run Local Product đang chạy: khoá luồng Start (socket), nút Start thành Stop.
+     */
+    private void enterLocalRunningState() {
+        isLocalRunning = true;
+        startButton.setText(STOP_LABEL);
+        startButton.setDisable(false);
+        fetchButton.setDisable(true);
+        syncCache.setDisable(true);
+        statusLabel.setVisible(true);
+        statusLabel.setText("Đang chạy Run Local Product...");
+    }
+
+    private void exitLocalRunningState(String message) {
+        isLocalRunning = false;
+        localPendingTasks = 0;
+        localRunId++; // bỏ qua callback của lần chạy cũ
+        startButton.setText(START_LABEL);
+        startButton.setDisable(socketManager == null || !socketManager.isConnected());
+        fetchButton.setDisable(false);
+        statusLabel.setVisible(message != null);
+        statusLabel.setText(message != null ? message : "");
+        if (!crawlTaskList.isEmpty()) {
+            clearButton.setDisable(false);
+        }
+    }
+
+    /**
+     * Sau khi Stop: các page đang chạy/đang chờ chuyển thành Stop
+     * (thread cũ không còn đẩy trạng thái lên nữa). Chạy trên FX thread.
+     */
+    private void markUnfinishedTasksStopped() {
+        for (CrawlTaskStatus task : crawlTaskList) {
+            String progress = task.getProgress();
+            if (progress == null
+                    || "Waiting".equals(progress)
+                    || "...".equals(progress)
+                    || (progress.endsWith("%") && !progress.endsWith("100%"))) {
+                task.setProgress("Stop");
+            }
+        }
+    }
+
+    // Chạy trên FX thread
+    private void onLocalTaskDone(int runId) {
+        if (!isLocalRunning || runId != localRunId) {
+            return;
+        }
+        localPendingTasks--;
+        if (localPendingTasks <= 0) {
+            exitLocalRunningState("Run Local Product hoàn tất!");
+        }
+    }
+
+    /**
+     * Kiểm tra Config file, Amazon template, Output folder và áp dụng đường dẫn vào Configs.
+     * Dùng chung cho Start và Run Local Product.
+     * @return true nếu hợp lệ
+     */
+    private boolean prepareRunSettings() {
+        String configFile = configFileField.getText();
+        if (StringUtils.isEmpty(configFile)) {
+            AlertUtil.showError("", "Config file not selected!");
+            return false;
+        }
+
+        File checkFile = new File(configFile);
+        if (!checkFile.exists()) {
+            AlertUtil.showError("", "Config file does not exist!");
+            return false;
+        }
+
+        String templateFilePath = amzProductTemplate1Field.getText();
+        if (StringUtils.isEmpty(templateFilePath)) {
+            AlertUtil.showError("", "Amazon template not selected!");
+            return false;
+        }
+
+        checkFile = new File(templateFilePath);
+        if (!checkFile.exists()) {
+            AlertUtil.showError("", "Template file does not exist!");
+            return false;
+        }
+
+        Configs.excelSampleFilePath = templateFilePath;
+
+        String output = FileOpener.getFileNameWithoutExtension(outputField.getText());
+        if (StringUtils.isEmpty(output)) {
+            AlertUtil.showError("", "Output folder not selected!");
+            return false;
+        }
+
+        Configs.TOOL_DATA_PATH = outputField.getText();
+        Configs.updateDataPath();
+        return true;
+    }
+
     @FXML
     private void onStart() throws URISyntaxException {
 //        if (client != null && client.isOpen()) {
@@ -1216,13 +1352,20 @@ public class OldHomePanelController {
 //            }
 //            return;
 //        }
+        if (isLocalRunning) {
+            CrawlExecutor.shutdownNow();
+            markUnfinishedTasksStopped();
+            exitLocalRunningState("Đã dừng Run Local Product!");
+            return;
+        }
+
         if (isRunning) {
             isRunning = false;
             startButton.setText(START_LABEL);
-            fetchButton.setDisable(true);
             syncCache.setDisable(true);
             updateSocketStatus();
             CrawlExecutor.shutdownNow();
+            markUnfinishedTasksStopped();
             
             // Dừng auto reconnect khi stop
             if (socketManager != null) {
@@ -1235,40 +1378,9 @@ public class OldHomePanelController {
             return;
         }
 
-        String configFile = configFileField.getText();
-        if (StringUtils.isEmpty(configFile)) {
-            AlertUtil.showError("", "Config file not selected!");
+        if (!prepareRunSettings()) {
             return;
         }
-
-        File checkFile = new File(configFile);
-        if (!checkFile.exists()) {
-            AlertUtil.showError("", "Config file does not exist!");
-            return;
-        }
-
-        String templateFilePath = amzProductTemplate1Field.getText();
-        if (StringUtils.isEmpty(templateFilePath)) {
-            AlertUtil.showError("", "Amazon template not selected!");
-            return;
-        }
-
-        checkFile = new File(templateFilePath);
-        if (!checkFile.exists()) {
-            AlertUtil.showError("", "Template file does not exist!");
-            return;
-        }
-
-        Configs.excelSampleFilePath = templateFilePath;
-
-        String output = FileOpener.getFileNameWithoutExtension(outputField.getText());
-        if (StringUtils.isEmpty(output)) {
-            AlertUtil.showError("", "Output folder not selected!");
-            return;
-        }
-
-        Configs.TOOL_DATA_PATH = outputField.getText();
-        Configs.updateDataPath();
 
         startButton.setText(STOP_LABEL);
         statusLabel.setVisible(true);
@@ -1285,10 +1397,13 @@ public class OldHomePanelController {
     }
 
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false);
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null);
     }
 
-    private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun) {
+    /**
+     * @return true nếu task đã được đưa vào executor
+     */
+    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1303,7 +1418,7 @@ public class OldHomePanelController {
                 }
             } catch (Exception e) {}
             AlertUtil.showError("", "Error reading config file!");
-            return;
+            return false;
         }
         DataUtils.updateAllStores(inputDataConfig.listStores);
 
@@ -1325,7 +1440,7 @@ public class OldHomePanelController {
                 }
             } catch (Exception e) {}
             AlertUtil.showError("", "Error getting storeOrderInfo!");
-            return;
+            return false;
         }
 
         String key = signature + "_" + pageNumber;
@@ -1336,22 +1451,29 @@ public class OldHomePanelController {
             if (fromRemote) {
                 Utils.saveProducts(signature, pageNumber, listProducts);
             }
+        } else {
+            // Chạy lại page đã có trong bảng (vd sau khi Stop): reset trạng thái về Waiting
+            CrawlTaskStatus existing = crawlTaskMap.get(key);
+            Platform.runLater(() -> existing.setProgress("Waiting"));
         }
 
         try {
-            CrawlExecutor.executeThread(
-                    new ProcessCrawlRapidNoCrawlThread(
-                            storeOrderInfo,
-                            inputDataConfig.params,
-                            signature,
-                            linkSheetId,
-                            pageNumber,
-                            crawlProcessListener,
-                            listProducts,
-                            fromRemote,
-                            isLocalRun
-                    )
+            ProcessCrawlRapidNoCrawlThread crawlThread = new ProcessCrawlRapidNoCrawlThread(
+                    storeOrderInfo,
+                    inputDataConfig.params,
+                    signature,
+                    linkSheetId,
+                    pageNumber,
+                    crawlProcessListener,
+                    listProducts,
+                    fromRemote,
+                    isLocalRun
             );
+            if (isLocalRun) {
+                crawlThread.setLocalRegionLocale(localRegion, localLocale);
+            }
+            CrawlExecutor.executeThread(crawlThread, onDone);
+            return true;
         } catch (Exception ex) {
             try (java.io.FileWriter fw = new java.io.FileWriter("error.log", true)) {
                 fw.write("Exception when creating or starting thread crawl: " + ex.toString() + "\n");
@@ -1360,6 +1482,7 @@ public class OldHomePanelController {
                 }
             } catch (Exception e) {}
             AlertUtil.showError("", "Error initializing crawl!");
+            return false;
         }
     }
 
@@ -1385,6 +1508,10 @@ public class OldHomePanelController {
             }
 
             Platform.runLater(() -> {
+                markUnfinishedTasksStopped();
+                if (isLocalRunning) {
+                    exitLocalRunningState(null);
+                }
                 startButton.setText(START_LABEL);
                 showInvalidInfo(result);
             });

@@ -10,6 +10,8 @@ import com.phanduy.aliexscrap.model.aliex.store.AliexStoreInfo;
 import com.phanduy.aliexscrap.model.aliex.store.inputdata.BaseStoreOrderInfo;
 import com.phanduy.aliexscrap.model.amazon.*;
 import com.phanduy.aliexscrap.model.response.TransformCrawlResponse;
+import com.phanduy.aliexscrap.model.response.RapidSellerRate;
+import com.phanduy.aliexscrap.model.response.RapidStoreSeller;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -132,6 +134,11 @@ public class ExcelUtils {
                 for (int j = 0; j < cellMax; j++) {
                     Cell cell = fieldRow.getCell(j);
                     String fieldName = cell.getStringCellValue().trim();
+                    Object extraValue = productAmz.getExtraCellValue(fieldName);
+                    if (extraValue != null) {
+                        setCellValue(row.createCell(j), extraValue);
+                        continue;
+                    }
                     String value = DataStore.getValue(productAmz.getItem_sku(), fieldName);
                     if (!StringUtils.isEmpty(value)) {
                         row.createCell(j).setCellValue(value);
@@ -168,6 +175,14 @@ public class ExcelUtils {
     }
     
     public static void saveListProductsToExcelNew(ArrayList<TransformCrawlResponse> listResponses, String newFilePath, String sampleFilePath, AliexStoreInfo aliexStoreInfo, boolean isSaveAllData) throws EncryptedDocumentException, InvalidFormatException, IOException {
+        saveListProductsToExcelNew(listResponses, newFilePath, sampleFilePath, aliexStoreInfo, isSaveAllData, false);
+    }
+
+    /**
+     * @param includeStoreInfo true (Run Local Product): điền các cột storeId, storeAge, sellerScore, sellerTotalNum,
+     *                         sellerPositiveRate từ response.storeInfo, chỉ ở dòng đầu tiên của mỗi productId
+     */
+    public static void saveListProductsToExcelNew(ArrayList<TransformCrawlResponse> listResponses, String newFilePath, String sampleFilePath, AliexStoreInfo aliexStoreInfo, boolean isSaveAllData, boolean includeStoreInfo) throws EncryptedDocumentException, InvalidFormatException, IOException {
         if (listResponses == null || listResponses.isEmpty()) {
             return;
         }
@@ -260,8 +275,11 @@ public class ExcelUtils {
 
             for (TransformCrawlResponse response : listResponses) {
                 if (response.listProducts == null || response.listProducts.isEmpty()) continue;
+                boolean isFirstRowOfProduct = true;
                 for (NewProduct newProduct : response.listProducts) {
-                    createRow(sheet, response, newProduct, rowNum++, hashMapField, cellMax);
+                    if (newProduct == null) continue;
+                    createRow(sheet, response, newProduct, rowNum++, hashMapField, cellMax, includeStoreInfo && isFirstRowOfProduct);
+                    isFirstRowOfProduct = false;
                 }
             }
 
@@ -292,7 +310,7 @@ public class ExcelUtils {
         }
     }
     
-    private static void createRow(Sheet sheet, TransformCrawlResponse response, NewProduct newProduct, int rowNum, HashMap<Integer, String> hashMapField, int cellMax) {
+    private static void createRow(Sheet sheet, TransformCrawlResponse response, NewProduct newProduct, int rowNum, HashMap<Integer, String> hashMapField, int cellMax, boolean writeStoreInfo) {
         if (newProduct == null) return;
         Row row = sheet.createRow(rowNum);
         
@@ -408,7 +426,48 @@ public class ExcelUtils {
                 case "shipfrom":
                     row.createCell(i).setCellValue(response.shipFrom != null ? response.shipFrom : "");
                     break;
+                case "storeid":
+                case "storeage":
+                case "sellerscore":
+                case "sellertotalnum":
+                case "sellerpositiverate":
+                    if (writeStoreInfo) {
+                        Object storeValue = buildStoreInfoValues(response.storeInfo).get(fieldName);
+                        if (storeValue != null) {
+                            setCellValue(row.createCell(i), storeValue);
+                        }
+                    }
+                    break;
             }
+        }
+    }
+
+    /**
+     * Map tên cột (lowercase) -> giá trị thông tin store, dùng chung cho new flow và old flow (Run Local Product).
+     * Cột: storeid, storeage, sellerscore, sellertotalnum, sellerpositiverate
+     */
+    public static HashMap<String, Object> buildStoreInfoValues(RapidStoreSeller storeInfo) {
+        HashMap<String, Object> values = new HashMap<>();
+        if (storeInfo == null) return values;
+        if (storeInfo.storeId != null) {
+            values.put("storeid", storeInfo.storeId);
+        }
+        values.put("storeage", storeInfo.storeAge);
+        RapidSellerRate rate = storeInfo.storeRating;
+        if (rate != null) {
+            values.put("sellerscore", rate.sellerScore);
+            values.put("sellertotalnum", rate.sellerTotalNum);
+            // Float.toString để tránh sai số kiểu 96.30000305
+            values.put("sellerpositiverate", Double.parseDouble(Float.toString(rate.sellerPositiveRate)));
+        }
+        return values;
+    }
+
+    private static void setCellValue(Cell cell, Object value) {
+        if (value instanceof Number) {
+            cell.setCellValue(((Number) value).doubleValue());
+        } else {
+            cell.setCellValue(String.valueOf(value));
         }
     }
 

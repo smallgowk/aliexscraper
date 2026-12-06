@@ -18,6 +18,8 @@ public class TransformRapidDataReq {
     public String region;
     public String locale;
     public String module;
+    // true khi request đến từ Run Local Product
+    public boolean runLocal;
 
     public ToolAndStoreInfo toolAndStoreInfo;
 

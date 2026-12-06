@@ -2088,6 +2088,18 @@ public class ProductAmz {
         return other_image_url8;
     }
 
+    // Giá trị bổ sung theo tên cột (lowercase), vd thông tin store khi Run Local Product
+    private transient java.util.HashMap<String, Object> extraCellValues;
+
+    public void setExtraCellValues(java.util.Map<String, Object> values) {
+        this.extraCellValues = values == null ? null : new java.util.HashMap<>(values);
+    }
+
+    public Object getExtraCellValue(String column) {
+        if (extraCellValues == null || column == null) return null;
+        return extraCellValues.get(column.trim().toLowerCase());
+    }
+
     public String getValueForCell(String column) {
 
         Class aClass = ProductAmz.class;

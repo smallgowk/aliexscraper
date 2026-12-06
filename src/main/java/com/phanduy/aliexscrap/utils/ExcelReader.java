@@ -207,6 +207,58 @@ public class ExcelReader {
         return splitIntoPages(allProductIds, 60);
     }
 
+    public static final String LOCAL_DEFAULT_REGION = "US";
+    public static final String LOCAL_DEFAULT_LOCALE = "en_US";
+
+    /**
+     * Đọc region/locale cho Run Local Product từ sheet "Config" (nếu có) của file ID.
+     * Tìm dòng tiêu đề có cột "Region" và/hoặc "Language", giá trị nằm ở dòng ngay dưới.
+     * Thiếu sheet/cột/giá trị thì dùng mặc định: region = US, locale = en_US.
+     * @return {region, locale}
+     */
+    public static String[] readLocalRunRegionLocale(String filePath) {
+        String region = null;
+        String locale = null;
+        try (FileInputStream fis = new FileInputStream(filePath);
+             Workbook workbook = WorkbookFactory.create(fis)) {
+            Sheet sheet = null;
+            for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
+                if ("Config".equalsIgnoreCase(workbook.getSheetName(s).trim())) {
+                    sheet = workbook.getSheetAt(s);
+                    break;
+                }
+            }
+            if (sheet != null) {
+                for (int r = sheet.getFirstRowNum(); r <= sheet.getLastRowNum(); r++) {
+                    Row row = sheet.getRow(r);
+                    if (row == null) continue;
+                    int regionCol = -1;
+                    int languageCol = -1;
+                    for (Cell cell : row) {
+                        if (cell.getCellType() != CellType.STRING) continue;
+                        String label = cell.getStringCellValue().trim();
+                        if ("Region".equalsIgnoreCase(label)) regionCol = cell.getColumnIndex();
+                        if ("Language".equalsIgnoreCase(label)) languageCol = cell.getColumnIndex();
+                    }
+                    if (regionCol == -1 && languageCol == -1) continue;
+
+                    Row valueRow = sheet.getRow(r + 1);
+                    if (valueRow != null) {
+                        if (regionCol != -1) region = getCellValue(valueRow.getCell(regionCol)).trim();
+                        if (languageCol != -1) locale = getCellValue(valueRow.getCell(languageCol)).trim();
+                    }
+                    break;
+                }
+            }
+        } catch (Exception e) {
+            System.out.println("readLocalRunRegionLocale: " + e.getMessage());
+        }
+        return new String[]{
+                region == null || region.isEmpty() ? LOCAL_DEFAULT_REGION : region.toUpperCase(),
+                locale == null || locale.isEmpty() ? LOCAL_DEFAULT_LOCALE : locale
+        };
+    }
+
     /**
      * Tìm index của cột chứa "ID Products"
      */

@@ -48,8 +48,9 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     String pageNumber;
     ArrayList<String> listProducts;
     boolean fromRemote = true;
+    // Chạy từ file ID local (Run Local Product): không phụ thuộc socket extension, không ban signature
+    boolean isLocalRun = false;
 
-//    StringBuffer sb;
     public ProcessCrawlRapidNoCrawlThread(
             BaseStoreOrderInfo baseStoreOrderInfo,
             HashMap<String, String> toolParams,
@@ -60,6 +61,22 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             ArrayList<String> listProducts,
             boolean fromRemote
     ) {
+        this(baseStoreOrderInfo, toolParams, signature, linkSheetId, pageNumber, crawlProcessListener, listProducts, fromRemote, false);
+    }
+
+//    StringBuffer sb;
+    public ProcessCrawlRapidNoCrawlThread(
+            BaseStoreOrderInfo baseStoreOrderInfo,
+            HashMap<String, String> toolParams,
+            String signature,
+            String linkSheetId,
+            String pageNumber,
+            CrawlProcessListener crawlProcessListener,
+            ArrayList<String> listProducts,
+            boolean fromRemote,
+            boolean isLocalRun
+    ) {
+        this.isLocalRun = isLocalRun;
         this.signature = signature;
         this.linkSheetId = linkSheetId;
         this.pageNumber = pageNumber;
@@ -101,6 +118,10 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     @Override
     public void run() {
         String checkSignature = CrawlExecutor.checkState(signature);
+        if (isLocalRun && "Post.".equals(checkSignature)) {
+            // Local run không áp dụng ban signature
+            checkSignature = null;
+        }
         if (!StringUtils.isEmpty(checkSignature)) {
             crawlProcessListener.onPushState(signature, pageNumber, checkSignature);
             return;
@@ -238,8 +259,9 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         HashMap<String, RapidStoreSeller> hashMapStore = new HashMap<>();
 
         for (int j = 0; j < size; j++) {
-            if (isStop || CrawlExecutor.isStop || !SocketManager.getInstance().isConnected()) {
-                String updateStatus = !SocketManager.getInstance().isConnected() ? "Disconnect" : "Stop";
+            boolean socketLost = !isLocalRun && !SocketManager.getInstance().isConnected();
+            if (isStop || CrawlExecutor.isStop || socketLost) {
+                String updateStatus = socketLost ? "Disconnect" : "Stop";
                 crawlProcessListener.onPushState(
                         signature,
                         pageNumber,
@@ -298,7 +320,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                     }
                 } catch (Exception e) {
                     CacheSvs.getInstance().saveProductInfo(new TransformCrawlResponse(productId), keyCache);
-                    if (Configs.isStopByNoShipping && page == 1 && j == 9 && !isHasShip) {
+                    if (!isLocalRun && Configs.isStopByNoShipping && page == 1 && j == 9 && !isHasShip) {
                         UpdateCrawlSignatureReq updateCrawlSignatureReq = new UpdateCrawlSignatureReq(
                                 linkSheetId,
                                 signature
@@ -487,7 +509,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
                 } catch (Exception e) {
                     CacheSvs.getInstance().saveProductInfo(new TransformCrawlResponse(productId), keyCache);
-                    if (Configs.isStopByNoShipping && page == 1 && j == 9 && !isHasShip) {
+                    if (!isLocalRun && Configs.isStopByNoShipping && page == 1 && j == 9 && !isHasShip) {
                         UpdateCrawlSignatureReq updateCrawlSignatureReq = new UpdateCrawlSignatureReq(
                                 linkSheetId,
                                 signature

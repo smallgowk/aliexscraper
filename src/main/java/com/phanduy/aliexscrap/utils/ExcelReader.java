@@ -181,7 +181,7 @@ public class ExcelReader {
             // Tìm cột đầu tiên chứa "ID Products"
             int productIdColumnIndex = findProductIdColumnIndex(sheet);
             if (productIdColumnIndex == -1) {
-                throw new IOException("Không tìm thấy cột 'ID Products' trong Sheet1");
+                throw new IOException("Không tìm thấy cột 'ID Products' hoặc 'Ali ID' trong Sheet1");
             }
 
             // Đọc tất cả product IDs từ cột này (bỏ qua row đầu tiên là title)
@@ -220,7 +220,7 @@ public class ExcelReader {
             Cell cell = firstRow.getCell(i);
             if (cell != null && cell.getCellType() == CellType.STRING) {
                 String cellValue = cell.getStringCellValue().trim();
-                if ("ID Products".equalsIgnoreCase(cellValue)) {
+                if ("ID Products".equalsIgnoreCase(cellValue) || "Ali ID".equalsIgnoreCase(cellValue)) {
                     return i;
                 }
             }

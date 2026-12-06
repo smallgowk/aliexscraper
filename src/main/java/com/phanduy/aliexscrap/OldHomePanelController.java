@@ -974,7 +974,7 @@ public class OldHomePanelController {
             }
 
             for (ProductPage productPage : pages) {
-                startCrawling("Local_" + fileName, null, productPage.getPageNumber(), productPage.getIds(), false);
+                startCrawling("Local_" + fileName, null, productPage.getPageNumber(), productPage.getIds(), false, true);
             }
         } catch (Exception e) {
             AlertUtil.showError("Error", "Failed to read product IDs file: " + e.getMessage());
@@ -1285,6 +1285,10 @@ public class OldHomePanelController {
     }
 
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote) {
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false);
+    }
+
+    private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1344,7 +1348,8 @@ public class OldHomePanelController {
                             pageNumber,
                             crawlProcessListener,
                             listProducts,
-                            fromRemote
+                            fromRemote,
+                            isLocalRun
                     )
             );
         } catch (Exception ex) {

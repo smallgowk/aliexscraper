@@ -53,16 +53,32 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     // Run Local Product: region/locale đọc từ sheet Config của file ID (mặc định US / en_US)
     String localRegion = "US";
     String localLocale = "en_US";
+    // Run Local Product: tên cache cố định theo file ID (signature có timestamp nên mỗi lần chạy khác nhau)
+    String localCacheName = null;
 
-    public void setLocalRegionLocale(String region, String locale) {
+    public void setLocalRunInfo(String region, String locale, String cacheName) {
         if (region != null && !region.isEmpty()) this.localRegion = region;
         if (locale != null && !locale.isEmpty()) this.localLocale = locale;
+        this.localCacheName = cacheName;
     }
 
-    // Cache local tách theo region/locale để đổi region không dùng nhầm dữ liệu cũ
+    /**
+     * Thư mục cache sản phẩm.
+     * Run Local Product: theo tên file + ngày + config + region/locale (không theo signature có timestamp),
+     * để chạy lại cùng file trong ngày vẫn dùng lại cache; đổi region không dùng nhầm dữ liệu cũ.
+     */
     private String getKeyCache(AliexStoreInfo aliexStoreInfo) {
+        if (isLocalRun && !StringUtils.isEmpty(localCacheName)) {
+            String date = new java.text.SimpleDateFormat("ddMMyyyy").format(new java.util.Date());
+            return localCacheName + "_" + date + "_" + toolParams.hashCode() + "_" + localRegion + "_" + localLocale;
+        }
         String key = aliexStoreInfo.getKeyCache(toolParams);
         return isLocalRun ? key + "_" + localRegion + "_" + localLocale : key;
+    }
+
+    // Keyword gửi kèm listStores lên Google Sheet: local dùng nguyên signature (tên file_timestamp)
+    private String getStoreKeyword() {
+        return isLocalRun ? signature : StringUtils.extractKeyword(signature);
     }
 
     // Thế hệ chạy lúc tạo thread (xem CrawlExecutor.runGeneration)
@@ -424,7 +440,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
         if (!hashMapStore.isEmpty()) {
             updateCrawlSignatureReq.listStores = new ArrayList<>();
-            String keyword = StringUtils.extractKeyword(signature);
+            String keyword = getStoreKeyword();
             for (RapidStoreSeller store : hashMapStore.values()) {
                 updateCrawlSignatureReq.listStores.add(
                         new StoreInfoDataReq(
@@ -432,9 +448,9 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                                 store.storeTitle,
                                 keyword,
                                 "" + store.storeAge,
-                                "" + store.storeRating.sellerScore,
+                                store.storeRating != null ? "" + store.storeRating.sellerScore : "",
                                 "" + store.storeFollowers,
-                                "" + store.storeRating.sellerTotalNum
+                                store.storeRating != null ? "" + store.storeRating.sellerTotalNum : ""
                         )
                 );
             }
@@ -614,7 +630,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
         if (!hashMapStore.isEmpty()) {
             updateCrawlSignatureReq.listStores = new ArrayList<>();
-            String keyword = StringUtils.extractKeyword(signature);
+            String keyword = getStoreKeyword();
             for (RapidStoreSeller store : hashMapStore.values()) {
                 updateCrawlSignatureReq.listStores.add(
                         new StoreInfoDataReq(
@@ -622,9 +638,9 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                                 store.storeTitle,
                                 keyword,
                                 "" + store.storeAge,
-                                "" + store.storeRating.sellerScore,
+                                store.storeRating != null ? "" + store.storeRating.sellerScore : "",
                                 "" + store.storeFollowers,
-                                "" + store.storeRating.sellerTotalNum
+                                store.storeRating != null ? "" + store.storeRating.sellerTotalNum : ""
                         )
                 );
             }

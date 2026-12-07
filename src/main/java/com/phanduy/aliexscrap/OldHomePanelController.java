@@ -1001,12 +1001,20 @@ public class OldHomePanelController {
                 onDone = () -> Platform.runLater(() -> onLocalTaskDone(runId));
             }
 
-            String[] regionLocale = ExcelReader.readLocalRunRegionLocale(productIdsFilePath);
-            System.out.println("Run Local Product region=" + regionLocale[0] + " locale=" + regionLocale[1]);
+            // {region, locale, googleSheetId} từ sheet Config của file ID (có giá trị mặc định)
+            String[] localConfig = ExcelReader.readLocalRunConfig(productIdsFilePath);
+            System.out.println("Run Local Product region=" + localConfig[0] + " locale=" + localConfig[1] + " googleSheetId=" + localConfig[2]);
+
+            // Signature riêng cho mỗi lần chạy: <tên file>_<yyyyMMddHHmmss>
+            String runSignature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
+            // Cache theo tên file (không theo timestamp) để chạy lại cùng file vẫn dùng lại cache
+            String localCacheName = "Local_" + fileName;
+            System.out.println("Run Local Product signature=" + runSignature);
 
             int submitted = 0;
             for (ProductPage productPage : pages) {
-                if (startCrawling("Local_" + fileName, null, productPage.getPageNumber(), productPage.getIds(), false, true, onDone, regionLocale[0], regionLocale[1])) {
+                // linkSheetId = GoogleSheetID để gọi ggsheet/updateCrawlSignature (kèm thông tin store)
+                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName)) {
                     submitted++;
                 }
             }
@@ -1397,13 +1405,13 @@ public class OldHomePanelController {
     }
 
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null);
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null);
     }
 
     /**
      * @return true nếu task đã được đưa vào executor
      */
-    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale) {
+    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1470,7 +1478,7 @@ public class OldHomePanelController {
                     isLocalRun
             );
             if (isLocalRun) {
-                crawlThread.setLocalRegionLocale(localRegion, localLocale);
+                crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
             }
             CrawlExecutor.executeThread(crawlThread, onDone);
             return true;

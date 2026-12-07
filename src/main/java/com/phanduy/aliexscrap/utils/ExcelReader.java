@@ -209,16 +209,19 @@ public class ExcelReader {
 
     public static final String LOCAL_DEFAULT_REGION = "US";
     public static final String LOCAL_DEFAULT_LOCALE = "en_US";
+    public static final String LOCAL_DEFAULT_GOOGLE_SHEET_ID = "1RdibP8w1J50_FaWTA2fvHnvDTQ-1aLHBI01uVAAkuMs";
 
     /**
-     * Đọc region/locale cho Run Local Product từ sheet "Config" (nếu có) của file ID.
-     * Tìm dòng tiêu đề có cột "Region" và/hoặc "Language", giá trị nằm ở dòng ngay dưới.
-     * Thiếu sheet/cột/giá trị thì dùng mặc định: region = US, locale = en_US.
-     * @return {region, locale}
+     * Đọc cấu hình Run Local Product từ sheet "Config" (nếu có) của file ID.
+     * Tìm dòng tiêu đề có cột "Region", "Language" và/hoặc "GoogleSheetID", giá trị nằm ở dòng ngay dưới.
+     * Thiếu sheet/cột/giá trị thì dùng mặc định: region = US, locale = en_US,
+     * googleSheetId = LOCAL_DEFAULT_GOOGLE_SHEET_ID.
+     * @return {region, locale, googleSheetId}
      */
-    public static String[] readLocalRunRegionLocale(String filePath) {
+    public static String[] readLocalRunConfig(String filePath) {
         String region = null;
         String locale = null;
+        String googleSheetId = null;
         try (FileInputStream fis = new FileInputStream(filePath);
              Workbook workbook = WorkbookFactory.create(fis)) {
             Sheet sheet = null;
@@ -234,28 +237,34 @@ public class ExcelReader {
                     if (row == null) continue;
                     int regionCol = -1;
                     int languageCol = -1;
+                    int sheetIdCol = -1;
                     for (Cell cell : row) {
                         if (cell.getCellType() != CellType.STRING) continue;
                         String label = cell.getStringCellValue().trim();
+                        // "GoogleSheetID" — chấp nhận cả "Google Sheet ID", "google_sheet_id"
+                        String normalized = label.replaceAll("[\\s_]", "");
                         if ("Region".equalsIgnoreCase(label)) regionCol = cell.getColumnIndex();
                         if ("Language".equalsIgnoreCase(label)) languageCol = cell.getColumnIndex();
+                        if ("GoogleSheetID".equalsIgnoreCase(normalized)) sheetIdCol = cell.getColumnIndex();
                     }
-                    if (regionCol == -1 && languageCol == -1) continue;
+                    if (regionCol == -1 && languageCol == -1 && sheetIdCol == -1) continue;
 
                     Row valueRow = sheet.getRow(r + 1);
                     if (valueRow != null) {
                         if (regionCol != -1) region = getCellValue(valueRow.getCell(regionCol)).trim();
                         if (languageCol != -1) locale = getCellValue(valueRow.getCell(languageCol)).trim();
+                        if (sheetIdCol != -1) googleSheetId = getCellValue(valueRow.getCell(sheetIdCol)).trim();
                     }
                     break;
                 }
             }
         } catch (Exception e) {
-            System.out.println("readLocalRunRegionLocale: " + e.getMessage());
+            System.out.println("readLocalRunConfig: " + e.getMessage());
         }
         return new String[]{
                 region == null || region.isEmpty() ? LOCAL_DEFAULT_REGION : region.toUpperCase(),
-                locale == null || locale.isEmpty() ? LOCAL_DEFAULT_LOCALE : locale
+                locale == null || locale.isEmpty() ? LOCAL_DEFAULT_LOCALE : locale,
+                googleSheetId == null || googleSheetId.isEmpty() ? LOCAL_DEFAULT_GOOGLE_SHEET_ID : googleSheetId
         };
     }
 

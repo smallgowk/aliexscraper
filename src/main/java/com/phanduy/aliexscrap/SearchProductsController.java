@@ -1,0 +1,640 @@
+package com.phanduy.aliexscrap;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.phanduy.aliexscrap.api.ApiClient;
+import com.phanduy.aliexscrap.api.ApiResponse;
+import com.phanduy.aliexscrap.api.ApiService;
+import com.phanduy.aliexscrap.controller.SocketManager;
+import com.phanduy.aliexscrap.model.request.RapidSearchCrawlReq;
+import com.phanduy.aliexscrap.utils.AlertUtil;
+import com.phanduy.aliexscrap.utils.ComputerIdentifier;
+import com.phanduy.aliexscrap.utils.FileOpener;
+import com.phanduy.aliexscrap.utils.StringUtils;
+import javafx.application.Platform;
+import javafx.fxml.FXML;
+import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
+import javafx.scene.control.Label;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.stage.DirectoryChooser;
+import javafx.stage.Stage;
+import retrofit2.Call;
+import retrofit2.Response;
+
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.xssf.usermodel.XSSFWorkbook;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.function.Supplier;
+import java.util.prefs.Preferences;
+
+/**
+ * Màn hình Search Products: lấy nhiều sản phẩm nhất có thể theo từ khóa bằng API Crawl chạy nền
+ * (pltool/rapid/search/crawl/*, xem rapid-search-max-products.md). Server tự chia truy vấn theo sort
+ * và khoảng giá để vượt giới hạn ~1.200 sản phẩm của search thường; client chỉ start → poll status →
+ * lấy items. Cứ đủ 60 productId thì ghi 1 file {keyword}_{timestamp}_page{n}.xlsx (Sheet1, cột ProductIds).
+ * Dùng .xlsx với ô kiểu String (không dùng .csv) để Excel không đổi id 16 chữ số thành số dạng 3.25681E+15.
+ * Chạy độc lập, không dùng chung executor/trạng thái với màn hình chính.
+ */
+public class SearchProductsController {
+
+    private static final String MODULE = "newpltool";
+    private static final String CURRENCY = "USD";
+    private static final int IDS_PER_FILE = 60;
+    private static final int MAX_RETRY = 3;
+
+    private static final int DEFAULT_MAX_REQUESTS = 500;
+    private static final int MAX_REQUESTS_LIMIT = 20000;   // server: tối đa 20000 cho mỗi lần start/resume
+    private static final int DEFAULT_PARALLELISM = 3;      // server: mặc định 3, tối đa 5
+    private static final long POLL_INTERVAL_MS = 4000;     // tài liệu: poll mỗi 3–5 giây
+    private static final int MAX_STATUS_FAILS = 5;
+    // Lấy items trong lúc job chạy: chỉ lấy trang đã "ổn định" (cách cuối danh sách ITEMS_TAIL_MARGIN item),
+    // vì các luồng ghi song song có thể làm đổi thứ tự ở cuối. Khi job dừng sẽ quét lại toàn bộ để không sót.
+    private static final int ITEMS_PAGE_SIZE = 500;
+    private static final int ITEMS_TAIL_MARGIN = 100;
+    private static final int SWEEP_PAGE_SIZE = 1000;
+
+    private static final String STATUS_RUNNING = "RUNNING";
+    private static final String STATUS_PAUSED = "PAUSED";
+    private static final String STATUS_DONE = "DONE";
+    private static final String STATUS_CANCELLED = "CANCELLED";
+
+    private static final String REGION_US = "US";
+    private static final String REGION_AR = "AR";
+
+    @FXML private TextField keywordField;
+    @FXML private ComboBox<String> regionCombo;
+    @FXML private TextField maxRequestsField;
+    @FXML private ComboBox<Integer> parallelismCombo;
+    @FXML private TextField outputFolderField;
+    @FXML private Button browseOutputButton;
+    @FXML private Button startStopButton;
+    @FXML private Button resumeButton;
+    @FXML private Label progressLabel;
+    @FXML private TextArea logArea;
+    @FXML private Label socketStatusLabel;
+
+    private final Preferences prefs = Preferences.userNodeForPackage(SearchProductsController.class);
+    private final ApiService apiService = ApiClient.getClientNoLog().create(ApiService.class);
+    private final String diskSerial = ComputerIdentifier.getDiskSerialNumber().replaceAll(" ", "-");
+
+    private volatile boolean running = false;
+    private volatile boolean stopRequested = false;
+    private Thread searchThread;
+
+    /**
+     * Phiên crawl hiện tại: giữ lại sau khi job PAUSED để Resume tiếp tục ghi file nối tiếp
+     * (cùng tiền tố tên file, đánh số page tiếp theo, không ghi trùng id đã lưu).
+     */
+    private static class CrawlSession {
+        String jobId;
+        String keyword;
+        File folder;
+        String filePrefix;
+        String lastStatus;
+        final Set<String> seenIds = new HashSet<>();
+        final List<String> buffer = new ArrayList<>();
+        int filePage = 0;
+        int totalSaved = 0;
+    }
+
+    private volatile CrawlSession session;
+
+    // Theo dõi socket: chỉ cho Start khi socket đã kết nối (để quản lý/đồng bộ remain request)
+    private final SocketManager socketManager = SocketManager.getInstance();
+    private final SocketManager.SocketCallback socketCallback = new SocketManager.SocketCallback() {
+        @Override public void onConnectionEstablished() { refreshSocketState(); }
+        @Override public void onConnectionLost() { refreshSocketState(); }
+        @Override public void onReconnectAttempt(int attemptNumber) { refreshSocketState(); }
+        @Override public void onReconnectFailed(String reason) { refreshSocketState(); }
+        @Override public void onMessage(String message) { }
+        @Override public void onError(Exception ex) { refreshSocketState(); }
+    };
+
+    @FXML
+    public void initialize() {
+        regionCombo.getItems().addAll(REGION_US, REGION_AR);
+        regionCombo.setValue(prefs.get("searchRegion", REGION_US));
+        keywordField.setText(prefs.get("searchKeyword", ""));
+        outputFolderField.setText(prefs.get("searchOutputFolder", ""));
+        maxRequestsField.setText(String.valueOf(prefs.getInt("searchMaxRequests", DEFAULT_MAX_REQUESTS)));
+        parallelismCombo.getItems().addAll(1, 2, 3, 4, 5);
+        parallelismCombo.setValue(prefs.getInt("searchParallelism", DEFAULT_PARALLELISM));
+        progressLabel.setText("");
+
+        socketManager.registerCallback(socketCallback);
+        updateStartButtonState();
+    }
+
+    /**
+     * Gọi khi đóng cửa sổ: nếu đang chạy thì huỷ job trên server (để không tiếp tục tốn quota),
+     * bỏ đăng ký socket callback.
+     */
+    public void shutdown() {
+        stopRequested = true;
+        socketManager.unregisterCallback(socketCallback);
+    }
+
+    private boolean isSocketConnected() {
+        return socketManager != null && socketManager.isConnected();
+    }
+
+    private void refreshSocketState() {
+        if (Platform.isFxApplicationThread()) {
+            updateStartButtonState();
+        } else {
+            Platform.runLater(this::updateStartButtonState);
+        }
+    }
+
+    /**
+     * Chưa chạy: nút Start (và Resume khi job trước đang PAUSED) chỉ bật khi socket đã kết nối.
+     * Đang chạy: nút Stop luôn bấm được (mất socket giữa chừng không chặn việc dừng).
+     */
+    private void updateStartButtonState() {
+        boolean connected = isSocketConnected();
+        if (!running) {
+            startStopButton.setDisable(!connected);
+        }
+        CrawlSession s = session;
+        boolean canResume = !running && s != null && s.jobId != null && STATUS_PAUSED.equals(s.lastStatus);
+        resumeButton.setVisible(canResume);
+        resumeButton.setManaged(canResume);
+        resumeButton.setDisable(!connected);
+        socketStatusLabel.setText(connected ? "" : "Socket chưa kết nối - không thể Start search");
+        socketStatusLabel.setVisible(!connected);
+        socketStatusLabel.setManaged(!connected);
+    }
+
+    @FXML
+    private void onBrowseOutputFolder() {
+        DirectoryChooser chooser = new DirectoryChooser();
+        chooser.setTitle("Select Output Folder");
+        File current = new File(outputFolderField.getText());
+        if (current.isDirectory()) {
+            chooser.setInitialDirectory(current);
+        }
+        File selected = chooser.showDialog((Stage) browseOutputButton.getScene().getWindow());
+        if (selected != null) {
+            outputFolderField.setText(selected.getAbsolutePath());
+            prefs.put("searchOutputFolder", selected.getAbsolutePath());
+        }
+    }
+
+    @FXML
+    private void onOpenOutputFolder() {
+        FileOpener.openFileOrFolder(outputFolderField.getText());
+    }
+
+    @FXML
+    private void onStartStop() {
+        if (running) {
+            stopRequested = true;
+            startStopButton.setDisable(true);
+            log("Đang dừng... (lưu nốt các sản phẩm đã tìm được)");
+            return;
+        }
+        if (!isSocketConnected()) {
+            AlertUtil.showError("", "Socket chưa kết nối, chưa thể quản lý remain request. Vui lòng thử lại sau!");
+            updateStartButtonState();
+            return;
+        }
+
+        String keyword = keywordField.getText() == null ? "" : keywordField.getText().trim();
+        if (keyword.isEmpty()) {
+            AlertUtil.showError("", "Keyword is empty!");
+            return;
+        }
+        Integer maxRequests = readMaxRequests();
+        if (maxRequests == null) return;
+        String outputFolder = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
+        if (outputFolder.isEmpty()) {
+            AlertUtil.showError("", "Output folder not selected!");
+            return;
+        }
+        File folder = new File(outputFolder);
+        if (!folder.exists() && !folder.mkdirs()) {
+            AlertUtil.showError("", "Cannot create output folder!");
+            return;
+        }
+        int parallelism = readParallelism();
+
+        String regionOption = regionCombo.getValue() == null ? REGION_US : regionCombo.getValue();
+        prefs.put("searchKeyword", keyword);
+        prefs.put("searchRegion", regionOption);
+        prefs.put("searchOutputFolder", outputFolder);
+
+        CrawlSession s = new CrawlSession();
+        s.keyword = keyword;
+        s.folder = folder;
+        s.filePrefix = sanitizeFileName(keyword) + "_" + new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
+        session = s;
+
+        // UI "AR" = thị trường Ả Rập: region SA, locale ar_MA (giống Configs.regionMap)
+        String region = REGION_AR.equals(regionOption) ? "SA" : "US";
+        String locale = REGION_AR.equals(regionOption) ? "ar_MA" : "en_US";
+        launch(() -> {
+            log("Bắt đầu tìm \"" + keyword + "\" (thị trường " + regionOption
+                    + ", tối đa " + maxRequests + " request, " + parallelism + " luồng)");
+            ApiResponse<JsonElement> body = callApi("start",
+                    () -> apiService.rapidCrawlStart(RapidSearchCrawlReq.start(diskSerial, MODULE, keyword,
+                            region, locale, CURRENCY, maxRequests, parallelism)));
+            JsonObject job = jobOf(body, "start");
+            if (job == null) return;
+            s.jobId = str(job, "id");
+            int remain = body.getRemainRequest();
+            log("Đã bắt đầu tìm (còn " + remain + " request trong ngày)");
+            if (remain >= 0 && remain < maxRequests) {
+                log("Cảnh báo: maxRequests (" + maxRequests + ") lớn hơn số request còn lại trong ngày (" + remain
+                        + "), job sẽ tự dừng khi hết quota ngày.");
+            }
+            pollJob(s);
+        });
+    }
+
+    /** Job trước dừng ở PAUSED (hết ngân sách / quota ngày / lỗi liên tiếp): cộng thêm maxRequests rồi chạy tiếp. */
+    @FXML
+    private void onResume() {
+        CrawlSession s = session;
+        if (running || s == null || s.jobId == null) return;
+        if (!isSocketConnected()) {
+            AlertUtil.showError("", "Socket chưa kết nối, chưa thể quản lý remain request. Vui lòng thử lại sau!");
+            updateStartButtonState();
+            return;
+        }
+        Integer maxRequests = readMaxRequests();
+        if (maxRequests == null) return;
+        int parallelism = readParallelism();
+        launch(() -> {
+            log("Chạy tiếp \"" + s.keyword + "\" (thêm " + maxRequests + " request, " + parallelism + " luồng)");
+            ApiResponse<JsonElement> body = callApi("resume",
+                    () -> apiService.rapidCrawlResume(RapidSearchCrawlReq.resume(s.jobId, diskSerial, MODULE,
+                            maxRequests, parallelism)));
+            if (jobOf(body, "resume") == null) return;
+            pollJob(s);
+        });
+    }
+
+    private Integer readMaxRequests() {
+        int value;
+        try {
+            value = Integer.parseInt(maxRequestsField.getText().trim());
+        } catch (Exception e) {
+            value = -1;
+        }
+        if (value < 1 || value > MAX_REQUESTS_LIMIT) {
+            AlertUtil.showError("", "Số request tối đa phải là số từ 1 đến " + MAX_REQUESTS_LIMIT + "!");
+            return null;
+        }
+        prefs.putInt("searchMaxRequests", value);
+        return value;
+    }
+
+    private int readParallelism() {
+        int value = parallelismCombo.getValue() == null ? DEFAULT_PARALLELISM : parallelismCombo.getValue();
+        prefs.putInt("searchParallelism", value);
+        return value;
+    }
+
+    private void launch(Runnable work) {
+        setRunningUi(true);
+        stopRequested = false;
+        searchThread = new Thread(() -> {
+            try {
+                work.run();
+            } catch (Exception e) {
+                log("Lỗi: " + e.getMessage());
+                e.printStackTrace();
+            } finally {
+                Platform.runLater(() -> setRunningUi(false));
+            }
+        }, "search-products");
+        searchThread.setDaemon(true);
+        searchThread.start();
+    }
+
+    private void setRunningUi(boolean isRunning) {
+        running = isRunning;
+        startStopButton.setText(isRunning ? "Stop" : "Start");
+        startStopButton.setDisable(false);
+        updateStartButtonState(); // hết chạy mà socket đang mất thì khoá Start; ẩn/hiện Resume
+        keywordField.setDisable(isRunning);
+        regionCombo.setDisable(isRunning);
+        maxRequestsField.setDisable(isRunning);
+        parallelismCombo.setDisable(isRunning);
+        outputFolderField.setDisable(isRunning);
+        browseOutputButton.setDisable(isRunning);
+    }
+
+    /**
+     * Chạy trên background thread: poll status mỗi ~4 giây, lấy dần items đã ổn định và ghi file mỗi 60 id.
+     * Khi job dừng (DONE / PAUSED / CANCELLED) thì quét lại toàn bộ items để không sót, ghi nốt phần còn lại.
+     * Bấm Stop → gọi cancel (giữ lại sản phẩm đã lấy).
+     */
+    private void pollJob(CrawlSession s) {
+        int fetchedPages = 0;      // số trang (ITEMS_PAGE_SIZE) đã lấy trong lúc job chạy
+        int statusFails = 0;
+        boolean cancelSent = false;
+        String status = null;
+        String message = null;
+        int lastItemCount = -1;
+        int lastRequestsUsed = -1;
+
+        while (true) {
+            if (stopRequested && !cancelSent) {
+                cancelSent = true;
+                ApiResponse<JsonElement> cancel = callApi("cancel",
+                        () -> apiService.rapidCrawlCancel(RapidSearchCrawlReq.job(s.jobId)));
+                if (cancel != null && cancel.status != 200) {
+                    log("Lỗi khi dừng: " + toVietnamese(errorOf(cancel)));
+                }
+            }
+
+            ApiResponse<JsonElement> body = callApi("status",
+                    () -> apiService.rapidCrawlStatus(RapidSearchCrawlReq.job(s.jobId)));
+            JsonObject job = body != null && body.status == 200 && body.getData() != null && body.getData().isJsonObject()
+                    ? body.getData().getAsJsonObject() : null;
+            if (job == null) {
+                if (body != null) log("Lỗi khi lấy tiến độ: " + toVietnamese(errorOf(body)));
+                if (++statusFails >= MAX_STATUS_FAILS) {
+                    log("Không lấy được tiến độ sau " + MAX_STATUS_FAILS + " lần thử, dừng theo dõi.");
+                    break;
+                }
+            } else {
+                statusFails = 0;
+                status = str(job, "status");
+                message = str(job, "message");
+                int itemCount = num(job, "itemCount");
+                int requestsUsed = num(job, "requestsUsed");
+                if (itemCount != lastItemCount || requestsUsed != lastRequestsUsed) {
+                    lastItemCount = itemCount;
+                    lastRequestsUsed = requestsUsed;
+                    String progress = statusText(status) + " | Sản phẩm: " + itemCount
+                            + " | Request đã dùng: " + requestsUsed + "/" + num(job, "maxRequests")
+                            + " | Trang đã quét: " + num(job, "pagesFetched")
+                            + " | Nhóm tìm kiếm đã xong: " + num(job, "slicesDone")
+                            + " | Còn " + num(job, "remainRequest") + " request trong ngày";
+                    Platform.runLater(() -> progressLabel.setText(progress));
+                    log(progress);
+                }
+
+                // Lấy dần các trang đã ổn định
+                while (STATUS_RUNNING.equals(status) && !stopRequested
+                        && (fetchedPages + 1) * ITEMS_PAGE_SIZE + ITEMS_TAIL_MARGIN <= itemCount) {
+                    if (fetchItemsPage(s, fetchedPages, ITEMS_PAGE_SIZE) < 0) break;
+                    fetchedPages++;
+                }
+                if (!STATUS_RUNNING.equals(status)) break;
+            }
+            if (!sleepPoll()) {
+                // bị interrupt: coi như Stop
+                stopRequested = true;
+            }
+        }
+
+        // Job đã dừng: quét lại toàn bộ items (không tốn quota Rapid) để lấy hết, bỏ trùng theo itemId
+        if (STATUS_DONE.equals(status) || STATUS_PAUSED.equals(status) || STATUS_CANCELLED.equals(status)) {
+            sweepAllItems(s);
+        }
+        flushRemainder(s);
+        s.lastStatus = status;
+
+        String summary = "đã lưu " + s.totalSaved + " id, " + s.filePage + " file";
+        if (STATUS_DONE.equals(status)) {
+            log("Hoàn tất: " + summary + ". Đã lấy hết sản phẩm có thể tìm được cho từ khóa này.");
+        } else if (STATUS_PAUSED.equals(status)) {
+            log("Tạm dừng: " + toVietnamese(message) + " (" + summary + ")");
+            log("→ Bấm \"Chạy tiếp\" để tìm thêm (cộng thêm \"Số request tối đa\"). "
+                    + "Nếu hết quota request trong ngày thì đợi sang ngày mới. Nếu bị lỗi liên tiếp, thử giảm \"Số luồng\" xuống 1–2.");
+        } else if (STATUS_CANCELLED.equals(status)) {
+            log("Đã dừng: " + summary);
+        } else {
+            log("Kết thúc (" + statusText(status) + "): " + summary);
+        }
+    }
+
+    /** Lấy 1 trang items, đưa id mới vào buffer (đủ 60 thì ghi file). Trả totalPages, hoặc -1 nếu lỗi. */
+    private int fetchItemsPage(CrawlSession s, int page, int pageSize) {
+        ApiResponse<JsonElement> body = callApi("items",
+                () -> apiService.rapidCrawlItems(RapidSearchCrawlReq.items(s.jobId, page, pageSize)));
+        if (body == null || body.status != 200 || body.getData() == null || !body.getData().isJsonObject()) {
+            if (body != null) log("Lỗi khi tải danh sách sản phẩm (trang " + page + "): " + toVietnamese(errorOf(body)));
+            return -1;
+        }
+        JsonObject data = body.getData().getAsJsonObject();
+        JsonArray items = data.has("items") && data.get("items").isJsonArray() ? data.getAsJsonArray("items") : new JsonArray();
+        for (JsonElement item : items) {
+            if (!item.isJsonObject()) continue;
+            String id = str(item.getAsJsonObject(), "itemId");
+            if (id != null) {
+                id = id.trim();
+                if (!id.isEmpty() && s.seenIds.add(id)) {
+                    s.buffer.add(id);
+                }
+            }
+        }
+        writeFullChunks(s);
+        return num(data, "totalPages");
+    }
+
+    private void sweepAllItems(CrawlSession s) {
+        int before = s.seenIds.size();
+        int page = 0;
+        int totalPages;
+        do {
+            totalPages = fetchItemsPage(s, page, SWEEP_PAGE_SIZE);
+            page++;
+        } while (totalPages >= 0 && page < totalPages);
+        int added = s.seenIds.size() - before;
+        if (added > 0) {
+            log("Kiểm tra lại toàn bộ kết quả: thêm " + added + " id còn sót");
+        }
+    }
+
+    private void writeFullChunks(CrawlSession s) {
+        while (s.buffer.size() >= IDS_PER_FILE) {
+            List<String> chunk = new ArrayList<>(s.buffer.subList(0, IDS_PER_FILE));
+            s.buffer.subList(0, IDS_PER_FILE).clear();
+            saveChunk(s, chunk, "");
+        }
+    }
+
+    /** Phần còn lại (< 60 id): vẫn ghi ra file cuối để không mất dữ liệu. */
+    private void flushRemainder(CrawlSession s) {
+        if (!s.buffer.isEmpty()) {
+            List<String> chunk = new ArrayList<>(s.buffer);
+            s.buffer.clear();
+            saveChunk(s, chunk, " (file cuối)");
+        }
+    }
+
+    private void saveChunk(CrawlSession s, List<String> chunk, String note) {
+        s.filePage++;
+        try {
+            s.totalSaved += writeIdsFile(s.folder, s.filePrefix, s.filePage, chunk);
+            log("Page " + s.filePage + ": đã lưu " + chunk.size() + " id" + note + " → " + s.filePrefix + "_page"
+                    + s.filePage + ".xlsx (tổng " + s.totalSaved + ")");
+        } catch (IOException e) {
+            log("Lỗi ghi file page " + s.filePage + ": " + e.getMessage());
+        }
+    }
+
+    /** Ngủ giữa các lần poll, thoát sớm khi bấm Stop. Trả false nếu bị interrupt. */
+    private boolean sleepPoll() {
+        long end = System.currentTimeMillis() + POLL_INTERVAL_MS;
+        while (System.currentTimeMillis() < end) {
+            if (stopRequested) return true;
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Kiểm tra response của start/resume: phải là job có id. Bị từ chối (serial / hết quota ngày: data là
+     * BaseResModel) hoặc 400 (vd: "too many crawl jobs running") thì ghi log và trả null.
+     */
+    private JsonObject jobOf(ApiResponse<JsonElement> body, String what) {
+        if (body == null) return null;
+        JsonObject data = body.getData() != null && body.getData().isJsonObject() ? body.getData().getAsJsonObject() : null;
+        if (body.status != 200 || data == null || str(data, "id") == null) {
+            String msg = errorOf(body);
+            if (data != null && data.has("resultCode")) {
+                msg += " (resultCode " + data.get("resultCode").getAsString() + ")";
+            }
+            log(("start".equals(what) ? "Không bắt đầu được: " : "Không chạy tiếp được: ") + toVietnamese(msg));
+            return null;
+        }
+        return data;
+    }
+
+    /** Đổi các message tiếng Anh của server (crawl) sang câu dễ hiểu cho người dùng. */
+    private static String toVietnamese(String message) {
+        if (StringUtils.isEmpty(message)) return "";
+        if (message.contains("Request budget used up")) return "đã dùng hết số request tối đa đã đặt";
+        if (message.contains("Daily request limit") || message.contains("Quá hạn request trong 1 ngày"))
+            return "đã hết quota request trong ngày";
+        if (message.contains("too many crawl jobs")) return "server đang bận (đã đủ số lượt tìm chạy cùng lúc), vui lòng thử lại sau ít phút";
+        if (message.contains("empty/failed pages in a row")) return "bị lỗi hoặc không có kết quả nhiều lần liên tiếp (" + message + ")";
+        if (message.contains("Server restarted")) return "server vừa khởi động lại";
+        if (message.contains("No more results")) return "đã lấy hết kết quả có thể cho từ khóa này";
+        if (message.contains("nothing left to crawl")) return "từ khóa này không còn gì để tìm thêm";
+        if (message.contains("only PAUSED jobs can be resumed")) return "lượt tìm này không ở trạng thái tạm dừng nên không chạy tiếp được";
+        if (message.contains("job not found")) return "không tìm thấy lượt tìm trên server";
+        if (message.contains("Rapid key not found")) return "tài khoản chưa được cấu hình Rapid key";
+        return message;
+    }
+
+    private static String statusText(String status) {
+        if (STATUS_RUNNING.equals(status)) return "Đang chạy";
+        if (STATUS_PAUSED.equals(status)) return "Tạm dừng";
+        if (STATUS_DONE.equals(status)) return "Hoàn tất";
+        if (STATUS_CANCELLED.equals(status)) return "Đã dừng";
+        return status == null ? "" : status;
+    }
+
+    private static String errorOf(ApiResponse<JsonElement> body) {
+        return !StringUtils.isEmpty(body.getMessage()) ? body.getMessage()
+                : (body.error != null ? body.error : "status " + body.status);
+    }
+
+    private static String str(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return el == null || el.isJsonNull() ? null : el.getAsString();
+    }
+
+    private static int num(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        try {
+            return el == null || el.isJsonNull() ? 0 : el.getAsInt();
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /**
+     * Gọi API, retry khi lỗi mạng. Trả null nếu không lấy được response (đã ghi log).
+     */
+    private ApiResponse<JsonElement> callApi(String what, Supplier<Call<ApiResponse<JsonElement>>> call) {
+        for (int attempt = 1; attempt <= MAX_RETRY; attempt++) {
+            try {
+                Response<ApiResponse<JsonElement>> response = call.get().execute();
+                if (response.body() != null) {
+                    return response.body(); // kể cả 503 (lỗi cập nhật quota) vẫn có body
+                }
+                String err = "";
+                try {
+                    if (response.errorBody() != null) err = response.errorBody().string();
+                } catch (IOException ignore) { }
+                log("Lỗi HTTP " + response.code() + " khi gọi " + what + (err.isEmpty() ? "" : ": " + err));
+                return null;
+            } catch (IOException e) {
+                log("Lỗi mạng khi gọi " + what + " (lần " + attempt + "/" + MAX_RETRY + "): " + e.getMessage());
+                if (attempt < MAX_RETRY) {
+                    try {
+                        Thread.sleep(3000);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        return null;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Ghi file .xlsx: Sheet1, dòng 1 là tiêu đề "ProductIds", mỗi id một dòng, ô kiểu String + định dạng Text ("@").
+     */
+    private int writeIdsFile(File folder, String filePrefix, int filePage, List<String> ids) throws IOException {
+        File file = new File(folder, filePrefix + "_page" + filePage + ".xlsx");
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             FileOutputStream out = new FileOutputStream(file)) {
+            Sheet sheet = workbook.createSheet("Sheet1");
+            CellStyle textStyle = workbook.createCellStyle();
+            textStyle.setDataFormat(workbook.createDataFormat().getFormat("@"));
+            sheet.setDefaultColumnStyle(0, textStyle);
+
+            sheet.createRow(0).createCell(0).setCellValue("ProductIds");
+            int rowIndex = 1;
+            for (String id : ids) {
+                Row row = sheet.createRow(rowIndex++);
+                Cell cell = row.createCell(0);
+                cell.setCellStyle(textStyle);
+                cell.setCellValue(id); // setCellValue(String) => CellType.STRING
+            }
+            sheet.setColumnWidth(0, 22 * 256);
+            workbook.write(out);
+        }
+        return ids.size();
+    }
+
+    /** Bỏ ký tự không hợp lệ trong tên file Windows. */
+    private static String sanitizeFileName(String name) {
+        String cleaned = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        return cleaned.isEmpty() ? "search" : cleaned;
+    }
+
+    private void log(String message) {
+        String line = "[" + new SimpleDateFormat("HH:mm:ss").format(new Date()) + "] " + message + "\n";
+        Platform.runLater(() -> logArea.appendText(line));
+    }
+}

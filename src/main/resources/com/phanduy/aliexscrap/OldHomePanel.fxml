@@ -10,6 +10,7 @@
         <menus>
             <Menu text="Menus">
                 <items>
+                    <MenuItem text="Search Products" onAction="#showSearchProductsPanel"/>
                     <MenuItem text="About" onAction="#showAboutPanel"/>
                     <MenuItem text="Clear Cache" onAction="#onClearCacheButton"/>
                 </items>

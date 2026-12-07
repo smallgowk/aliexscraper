@@ -40,6 +40,26 @@ public interface ApiService {
     @POST("pltool/rapid/getProduct/v2/pageInfo")
     Call<ApiResponse<GetPageRapidData>> getPageData(@Body GetPageDataRapidDataReq request);
 
+    // Search sản phẩm theo từ khóa (1 trang, tối đa 20 sản phẩm). data là JsonElement vì khi bị từ chối
+    // (serial/quota) server trả BaseResModel thay vì RapidSearchPageResponse.
+    @POST("pltool/rapid/search")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidSearch(@Body RapidSearchReq request);
+
+    @POST("pltool/rapid/search/crawl/start")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlStart(@Body RapidSearchCrawlReq request);
+
+    @POST("pltool/rapid/search/crawl/status")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlStatus(@Body RapidSearchCrawlReq request);
+
+    @POST("pltool/rapid/search/crawl/items")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlItems(@Body RapidSearchCrawlReq request);
+
+    @POST("pltool/rapid/search/crawl/resume")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlResume(@Body RapidSearchCrawlReq request);
+
+    @POST("pltool/rapid/search/crawl/cancel")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlCancel(@Body RapidSearchCrawlReq request);
+
     @POST("pltool/rapid/getProduct/v2/search")
     Call<ApiResponse<GetPageRapidData>> searchRapidData(@Body SearchRapidReq request);
 

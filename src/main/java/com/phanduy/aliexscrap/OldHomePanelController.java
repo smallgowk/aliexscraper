@@ -152,6 +152,8 @@ public class OldHomePanelController {
     private boolean isRunning = false;
     // Trạng thái Run Local Product (chạy khi chưa bấm Start)
     private boolean isLocalRunning = false;
+    // Đã check license thành công (updateAppInfo) — điều kiện để bật Run Local Product
+    private boolean isAppInfoReady = false;
     private int localRunId = 0;
     private int localPendingTasks = 0;
     private boolean isFirstConnection = true; // Flag để phân biệt kết nối lần đầu và reconnect
@@ -272,6 +274,7 @@ public class OldHomePanelController {
                 Platform.runLater(() -> {
                     startButton.setDisable(false);
                     updateSocketStatus();
+                    refreshFetchButtonState();
                     
                     // Nếu đang chạy tool và không phải kết nối lần đầu, clear tasks và reload cache
                     if (!isFirstConnection) {
@@ -294,6 +297,7 @@ public class OldHomePanelController {
                     if (isRunning) {
                         updateSocketStatus();
                     }
+                    refreshFetchButtonState();
                 });
             }
             
@@ -312,6 +316,7 @@ public class OldHomePanelController {
                 System.out.println("Reconnect failed: " + reason);
                 Platform.runLater(() -> {
                     updateSocketStatus();
+                    refreshFetchButtonState();
                 });
             }
             
@@ -326,6 +331,7 @@ public class OldHomePanelController {
                 System.err.println("WebSocket error: " + ex.getMessage());
                 Platform.runLater(() -> {
                     updateSocketStatus();
+                    refreshFetchButtonState();
                 });
             }
         };
@@ -458,8 +464,9 @@ public class OldHomePanelController {
         CrawlExecutor.initExecutor(checkInfoResponse.getMaxThreads());
         ExportFileExecutor.initExecutor(1);
 
-        // License hợp lệ: cho phép Run Local Product mà không cần bấm Start
-        fetchButton.setDisable(isLocalRunning);
+        // License hợp lệ: cho phép Run Local Product mà không cần bấm Start (nếu socket đã kết nối)
+        isAppInfoReady = true;
+        refreshFetchButtonState();
         
         System.out.println("App info updated: remainRequest=" + checkInfoResponse.getRemainRequest() + 
                           ", owner=" + checkInfoResponse.getOwner());
@@ -1249,6 +1256,16 @@ public class OldHomePanelController {
     }
 
     /**
+     * Run Local Product chỉ bấm được khi: license đã check OK, socket đã kết nối
+     * (để quản lý và đồng bộ remain request) và không có lần chạy local nào đang chạy.
+     * Mất socket khi đang chạy local: không dừng lần chạy đó, chỉ không cho bắt đầu lần mới.
+     */
+    private void refreshFetchButtonState() {
+        boolean socketConnected = socketManager != null && socketManager.isConnected();
+        fetchButton.setDisable(!isAppInfoReady || !socketConnected || isLocalRunning);
+    }
+
+    /**
      * Run Local Product đang chạy: khoá luồng Start (socket), nút Start thành Stop.
      */
     private void enterLocalRunningState() {
@@ -1267,7 +1284,7 @@ public class OldHomePanelController {
         localRunId++; // bỏ qua callback của lần chạy cũ
         startButton.setText(START_LABEL);
         startButton.setDisable(socketManager == null || !socketManager.isConnected());
-        fetchButton.setDisable(false);
+        refreshFetchButtonState();
         statusLabel.setVisible(message != null);
         statusLabel.setText(message != null ? message : "");
         if (!crawlTaskList.isEmpty()) {
@@ -1394,9 +1411,9 @@ public class OldHomePanelController {
         statusLabel.setVisible(true);
         statusLabel.setText("Chờ nhận tín hiệu từ extension hoặc run local cache!");
         updateSocketStatus();
-        fetchButton.setDisable(false);
-        syncCache.setDisable(false);
         isRunning = true;
+        refreshFetchButtonState();
+        syncCache.setDisable(false);
         
         // Bật auto reconnect khi start
         setAutoReconnect(true);
@@ -1551,6 +1568,38 @@ public class OldHomePanelController {
 //        }
         downloadImageLabel.setText("Downloaded Images: " + DownloadManager.getInstance().getTotalComplete());
     }
+
+    @FXML
+    private void showSearchProductsPanel() {
+        // Chỉ mở 1 cửa sổ Search Products; mở lại thì đưa cửa sổ đang có lên trước
+        if (searchProductsStage != null && searchProductsStage.isShowing()) {
+            searchProductsStage.toFront();
+            return;
+        }
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/phanduy/aliexscrap/SearchProductsPanel.fxml"));
+            Parent root = loader.load();
+            SearchProductsController controller = loader.getController();
+
+            Stage stage = new Stage();
+            stage.getIcons().add(new Image(getClass().getResourceAsStream("/image/aliexscrap.png")));
+            stage.setTitle("Search Products");
+            stage.setScene(new Scene(root));
+            stage.setMinWidth(450);
+            stage.setMinHeight(500);
+            stage.setOnHidden(e -> {
+                controller.shutdown();
+                searchProductsStage = null;
+            });
+            searchProductsStage = stage;
+            stage.show();
+        } catch (IOException e) {
+            e.printStackTrace();
+            AlertUtil.showError("", "Cannot open Search Products: " + e.getMessage());
+        }
+    }
+
+    private Stage searchProductsStage;
 
     @FXML
     private void showAboutPanel() {

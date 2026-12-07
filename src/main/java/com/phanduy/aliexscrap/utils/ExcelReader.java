@@ -281,7 +281,8 @@ public class ExcelReader {
             Cell cell = firstRow.getCell(i);
             if (cell != null && cell.getCellType() == CellType.STRING) {
                 String cellValue = cell.getStringCellValue().trim();
-                if ("ID Products".equalsIgnoreCase(cellValue) || "Ali ID".equalsIgnoreCase(cellValue)) {
+                if ("ID Products".equalsIgnoreCase(cellValue) || "Ali ID".equalsIgnoreCase(cellValue)
+                        || "ProductIds".equalsIgnoreCase(cellValue)) {
                     return i;
                 }
             }

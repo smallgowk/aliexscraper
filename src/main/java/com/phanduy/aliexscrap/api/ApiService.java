@@ -69,6 +69,13 @@ public interface ApiService {
     @POST("pltool/rapid/getProduct/v2")
     Call<ApiResponse<TransformCrawlResponse>> getOldTemplateProduct(@Body TransformRapidDataReq request);
 
+    /** v3: backup khi v2 lỗi. Response giống v2; body cần thêm title + images. */
+    @POST("pltool/rapid/getProduct/v3/new")
+    Call<ApiResponse<TransformCrawlResponse>> getNewTemplateProductV3(@Body TransformRapidDataV3Req request);
+
+    @POST("pltool/rapid/getProduct/v3")
+    Call<ApiResponse<TransformCrawlResponse>> getOldTemplateProductV3(@Body TransformRapidDataV3Req request);
+
     @POST("clientinfo/checkserial/new")
     Call<ApiResponse<CheckInfoResponse>> checkSerialInfo(@Body CheckInfoReq request);
 

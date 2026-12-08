@@ -71,6 +71,14 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         }
     }
 
+    // Run Local Product: title/images theo product ID (từ file), dùng để gọi getProduct/v3 khi v2 lỗi
+    private java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos =
+            java.util.Collections.emptyMap();
+
+    public void setLocalProductInfos(java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> infos) {
+        this.localProductInfos = infos != null ? infos : java.util.Collections.emptyMap();
+    }
+
     public void setLocalRunInfo(String region, String locale, String cacheName) {
         if (region != null && !region.isEmpty()) this.localRegion = region;
         if (locale != null && !locale.isEmpty()) this.localLocale = locale;
@@ -311,10 +319,26 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
     public TransformCrawlResponse getProductDetail(String productId, AliexStoreInfo aliexStoreInfo) throws Exception {
         TransformRapidDataReq transformRapidDataReq = buildProductRequest(productId, aliexStoreInfo);
-        
-        return StringUtils.isEmpty(Configs.template) ?
-                ApiCall.getInstance().getOldTemplateProduct(transformRapidDataReq) :
-                ApiCall.getInstance().getNewTemplateProduct(transformRapidDataReq);
+        return fetchProduct(transformRapidDataReq, !StringUtils.isEmpty(Configs.template));
+    }
+
+    /**
+     * Lấy chi tiết sản phẩm.
+     * Run Local Product, sản phẩm có đủ id + title + images trong file: gọi getProduct/v3 (server ghép từ
+     * item_sku, item_desc, shipping_detail_2, title/images lấy từ file).
+     * Còn lại (chỉ có id, hoặc không phải Run Local Product): gọi v2 như cũ.
+     */
+    private TransformCrawlResponse fetchProduct(TransformRapidDataReq req, boolean newTemplate) throws Exception {
+        com.phanduy.aliexscrap.model.LocalProductInfo info = localProductInfos.get(req.id);
+        if (info != null && info.canUseV3()) {
+            TransformRapidDataV3Req v3Req = new TransformRapidDataV3Req(req, info.title, info.images);
+            return newTemplate
+                    ? ApiCall.getInstance().getNewTemplateProductV3(v3Req)
+                    : ApiCall.getInstance().getOldTemplateProductV3(v3Req);
+        }
+        return newTemplate
+                ? ApiCall.getInstance().getNewTemplateProduct(req)
+                : ApiCall.getInstance().getOldTemplateProduct(req);
     }
 
     public boolean processNewFormatFlow(List<String> items, AliexStoreInfo aliexStoreInfo) throws Exception {
@@ -356,7 +380,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 crawlCount++;
                 TransformRapidDataReq transformRapidDataReq = buildProductRequest(productId, aliexStoreInfo);
                 try {
-                    TransformCrawlResponse data = ApiCall.getInstance().getNewTemplateProduct(transformRapidDataReq);
+                    TransformCrawlResponse data = fetchProduct(transformRapidDataReq, true);
                     if (data.isSuccess()) {
                         crawlProcessListener.updateRemainRequest(data.getRemainRequest());
                         isHasShip = true;
@@ -538,7 +562,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 TransformRapidDataReq transformRapidDataReq = buildProductRequest(productId, aliexStoreInfo);
 
                 try {
-                    TransformCrawlResponse data = ApiCall.getInstance().getOldTemplateProduct(transformRapidDataReq);
+                    TransformCrawlResponse data = fetchProduct(transformRapidDataReq, false);
                     if (data.isSuccess()) {
                         productOk = true;
                         crawlProcessListener.updateRemainRequest(data.getRemainRequest());

@@ -8,13 +8,13 @@ import retrofit2.converter.gson.GsonConverterFactory;
 import java.util.concurrent.TimeUnit;
 
 public class ApiClient {
-//  private static final String DOMAIN = "iamhere.vn";
-//  private static final String DOMAIN_WS = "iamhere.vn:8089";
-//  private static final String SCHEME = "https://";
+  private static final String DOMAIN = "iamhere.vn";
+  private static final String DOMAIN_WS = "iamhere.vn:8089";
+  private static final String SCHEME = "https://";
 
-    private static final String DOMAIN = "localhost:8089";
-    private static final String DOMAIN_WS = "localhost:8089";
-    private static final String SCHEME = "http://";
+//    private static final String DOMAIN = "localhost:8089";
+//    private static final String DOMAIN_WS = "localhost:8089";
+//    private static final String SCHEME = "http://";
 
     private static final String BASE_URL = SCHEME + DOMAIN +  "/api/v1/";
 

@@ -1,6 +1,7 @@
 package com.phanduy.aliexscrap.utils;
 
 import com.phanduy.aliexscrap.model.SettingInfo;
+import com.phanduy.aliexscrap.model.LocalProductInfo;
 import com.phanduy.aliexscrap.model.ProductPage;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
@@ -8,6 +9,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -205,6 +207,77 @@ public class ExcelReader {
 
         // Chia danh sách thành các trang, mỗi trang tối đa 60 phần tử
         return splitIntoPages(allProductIds, 60);
+    }
+
+    /**
+     * Run Local Product: đọc thêm cột title và images (nếu có) của Sheet1, theo product ID.
+     * Sản phẩm có đủ id + title + images sẽ gọi getProduct/v3 (v3 cần title + images do client gửi lên).
+     * <ul>
+     * <li>Cột title: tiêu đề "Title", "Product Title", "Product Name" hoặc "Tên sản phẩm".</li>
+     * <li>Cột ảnh: mọi cột có tiêu đề chứa "image" (vd "Images", "Image 1", "Main Image"), đọc theo thứ tự cột.
+     *     Một ô có thể chứa nhiều link, cách nhau bởi xuống dòng, dấu phẩy, chấm phẩy, dấu | hoặc dạng mảng JSON.</li>
+     * </ul>
+     * Chỉ giữ dòng có đủ title và ít nhất 1 ảnh; file không có cột title thì map rỗng (chạy v2 như cũ). Không ném lỗi.
+     */
+    public static Map<String, LocalProductInfo> readLocalProductInfos(String filePath) {
+        Map<String, LocalProductInfo> result = new HashMap<>();
+        try (FileInputStream fis = new FileInputStream(filePath);
+             Workbook workbook = WorkbookFactory.create(fis)) {
+            Sheet sheet = workbook.getSheet("Sheet1");
+            if (sheet == null) return result;
+            int idColumn = findProductIdColumnIndex(sheet);
+            Row header = sheet.getRow(0);
+            if (idColumn == -1 || header == null) return result;
+
+            int titleColumn = -1;
+            List<Integer> imageColumns = new ArrayList<>();
+            for (int i = 0; i < header.getLastCellNum(); i++) {
+                if (i == idColumn) continue;
+                String name = getCellValue(header.getCell(i)).trim().toLowerCase();
+                if (name.isEmpty()) continue;
+                if (titleColumn == -1 && (name.equals("title") || name.equals("product title")
+                        || name.equals("product name") || name.equals("tên sản phẩm"))) {
+                    titleColumn = i;
+                } else if (name.contains("image")) {
+                    imageColumns.add(i);
+                }
+            }
+            if (titleColumn == -1) return result;
+
+            for (int r = 1; r <= sheet.getLastRowNum(); r++) {
+                Row row = sheet.getRow(r);
+                if (row == null) continue;
+                String productId = extractProductId(getCellValue(row.getCell(idColumn)).trim());
+                if (productId == null || productId.isEmpty()) continue;
+                LocalProductInfo info = new LocalProductInfo();
+                info.id = productId;
+                info.title = getCellValue(row.getCell(titleColumn)).trim();
+                for (int c : imageColumns) {
+                    for (String url : splitImageUrls(getCellValue(row.getCell(c)))) {
+                        if (!info.images.contains(url)) info.images.add(url);
+                    }
+                }
+                if (info.canUseV3()) result.put(productId, info);
+            }
+        } catch (Exception e) {
+            System.out.println("readLocalProductInfos: " + e.getMessage());
+        }
+        return result;
+    }
+
+    /** Tách các link ảnh trong một ô: mảng JSON ["a","b"] hoặc phân tách bởi xuống dòng , ; | */
+    private static List<String> splitImageUrls(String value) {
+        List<String> urls = new ArrayList<>();
+        if (value == null) return urls;
+        String v = value.trim();
+        if (v.startsWith("[") && v.endsWith("]")) {
+            v = v.substring(1, v.length() - 1).replace("\"", "");
+        }
+        for (String part : v.split("[\r\n,;|]+")) {
+            String url = part.trim();
+            if (url.startsWith("http") || url.startsWith("//")) urls.add(url);
+        }
+        return urls;
     }
 
     public static final String LOCAL_DEFAULT_REGION = "US";

@@ -23,6 +23,10 @@ public class TransformRapidDataReq {
 
     public ToolAndStoreInfo toolAndStoreInfo;
 
+    /** Cho lớp con (TransformRapidDataV3Req) tự gán field. */
+    protected TransformRapidDataReq() {
+    }
+
     public TransformRapidDataReq(
             String id, 
             String currency, 

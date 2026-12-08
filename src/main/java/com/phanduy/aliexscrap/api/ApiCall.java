@@ -114,6 +114,41 @@ public class ApiCall {
         }
     }
 
+    public TransformCrawlResponse getNewTemplateProductV3(TransformRapidDataV3Req request) throws Exception {
+        return executeProductCall(apiServiceNoLog.getNewTemplateProductV3(request));
+    }
+
+    public TransformCrawlResponse getOldTemplateProductV3(TransformRapidDataV3Req request) throws Exception {
+        return executeProductCall(apiServiceNoLog.getOldTemplateProductV3(request));
+    }
+
+    /**
+     * Gọi getProduct/v3. Thành công: giống v2. Lỗi (không có data hoặc HTTP lỗi): ném Exception kèm message
+     * của server (vd "title is required", "item_sku: status 205 ...") để ghi vào danh sách sản phẩm lỗi.
+     */
+    private TransformCrawlResponse executeProductCall(Call<ApiResponse<TransformCrawlResponse>> call) throws Exception {
+        Response<ApiResponse<TransformCrawlResponse>> response;
+        try {
+            response = call.execute();
+        } catch (IOException e) {
+            throw new Exception("getProduct/v3: " + e.getMessage(), e);
+        }
+        ApiResponse<TransformCrawlResponse> body = response.body();
+        if (response.isSuccessful() && body != null && body.getData() != null) {
+            TransformCrawlResponse data = body.getData();
+            data.setRemainRequest(body.getRemainRequest());
+            return data;
+        }
+        String reason;
+        if (body != null) {
+            reason = "status " + body.status + ": " + (body.message != null ? body.message : body.error);
+        } else {
+            reason = "HTTP " + response.code() + " " + response.message();
+        }
+        System.out.println("getProduct/v3 failed: " + reason);
+        throw new Exception("getProduct/v3 " + reason);
+    }
+
     public TransformCrawlResponse getOldTemplateProduct(TransformRapidDataReq request) throws Exception {
         Call<ApiResponse<TransformCrawlResponse>> call = apiServiceNoLog.getOldTemplateProduct(request);
         Response<ApiResponse<TransformCrawlResponse>> response = null;

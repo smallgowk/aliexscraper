@@ -56,6 +56,21 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     // Run Local Product: tên cache cố định theo file ID (signature có timestamp nên mỗi lần chạy khác nhau)
     String localCacheName = null;
 
+    // Run Local Product: báo kết quả từng sản phẩm (true = lấy được dữ liệu) để UI hiển thị thành công/tổng
+    private java.util.function.Consumer<Boolean> productResultListener;
+
+    public void setProductResultListener(java.util.function.Consumer<Boolean> listener) {
+        this.productResultListener = listener;
+    }
+
+    private void reportProductResult(boolean success) {
+        if (productResultListener != null && !CrawlExecutor.isStopRequested(runGeneration)) {
+            try {
+                productResultListener.accept(success);
+            } catch (Exception ignore) { }
+        }
+    }
+
     public void setLocalRunInfo(String region, String locale, String cacheName) {
         if (region != null && !region.isEmpty()) this.localRegion = region;
         if (locale != null && !locale.isEmpty()) this.localLocale = locale;
@@ -335,6 +350,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             }
 
             String productId = items.get(j);
+            boolean productOk = false;
             TransformCrawlResponse res = CacheSvs.getInstance().getProductResFromCache(productId, keyCache);
             if (res == null) {
                 crawlCount++;
@@ -347,6 +363,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                         CacheSvs.getInstance().saveProductInfo(data, keyCache);
                         data.updateImageDownloads();
                         listResults.add(data);
+                        productOk = true;
                         if (data.storeInfo != null && !StringUtils.isEmpty(data.storeInfo.sellerId)) {
                             if (!hashMapStore.containsKey(data.storeInfo.sellerId)) {
                                 hashMapStore.put(data.storeInfo.sellerId, data.storeInfo);
@@ -399,6 +416,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                     isHasShip = true;
                     res.updateImageDownloads();
                     listResults.add(res);
+                    productOk = true;
 
                     if (res.storeInfo != null && !StringUtils.isEmpty(res.storeInfo.sellerId)) {
                         if (!hashMapStore.containsKey(res.storeInfo.sellerId)) {
@@ -407,6 +425,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                     }
                 }
             }
+            reportProductResult(productOk);
             if (!isStop) {
                 pushState(
                         signature,
@@ -512,6 +531,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 return false;
             }
             String productId = getPageGGProducts.get(j);
+            boolean productOk = false;
             TransformCrawlResponse res = CacheSvs.getInstance().getProductResFromCache(productId, keyCache);
             if (res == null) {
                 crawlCount++;
@@ -520,6 +540,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 try {
                     TransformCrawlResponse data = ApiCall.getInstance().getOldTemplateProduct(transformRapidDataReq);
                     if (data.isSuccess()) {
+                        productOk = true;
                         crawlProcessListener.updateRemainRequest(data.getRemainRequest());
                         isHasShip = true;
                         CacheSvs.getInstance().saveProductInfo(data, keyCache);
@@ -582,6 +603,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 }
             } else {
                 if (res.hasData()) {
+                    productOk = true;
                     processStoreInfoSvs.processRapidProduct(
                             productId,
                             res,
@@ -599,6 +621,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 }
             }
 
+            reportProductResult(productOk);
             if (!isStop) {
                 pushState(
                         signature,

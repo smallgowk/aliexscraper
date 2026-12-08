@@ -7,7 +7,7 @@ plugins {
 }
 
 group 'com.phanduy.aliexscrap'
-version '1.1.8'
+version '1.1.9'
 
 task createProperties(dependsOn: processResources) {
   doLast {

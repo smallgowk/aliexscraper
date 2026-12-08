@@ -90,6 +90,11 @@
                             onAction="#onSyncCache"/>
                 </HBox>
 
+                <!-- Tiến độ Run Local Product: thành công / tổng số sản phẩm trong file -->
+                <HBox fx:id="localProgressBox" spacing="10" alignment="CENTER_LEFT" visible="false" managed="false">
+                    <Label fx:id="localProgressLabel" style="-fx-font-weight: bold;"/>
+                </HBox>
+
                 <Separator>
                     <VBox.margin>
                         <Insets top="10"/>

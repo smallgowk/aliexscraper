@@ -46,7 +46,7 @@ import java.util.prefs.Preferences;
  * Màn hình Search Products: lấy nhiều sản phẩm nhất có thể theo từ khóa bằng API Crawl chạy nền
  * (pltool/rapid/search/crawl/*, xem rapid-search-max-products.md). Server tự chia truy vấn theo sort
  * và khoảng giá để vượt giới hạn ~1.200 sản phẩm của search thường; client chỉ start → poll status →
- * lấy items. Cứ đủ 60 productId thì ghi 1 file {keyword}_{timestamp}_page{n}.xlsx (Sheet1, cột ProductIds).
+ * lấy items. Cứ đủ 60 sản phẩm thì ghi 1 file {keyword}_{timestamp}_page{n}.xlsx (Sheet1, cột ProductIds | Title | Image).
  * Dùng .xlsx với ô kiểu String (không dùng .csv) để Excel không đổi id 16 chữ số thành số dạng 3.25681E+15.
  * Chạy độc lập, không dùng chung executor/trạng thái với màn hình chính.
  */
@@ -107,7 +107,8 @@ public class SearchProductsController {
         String filePrefix;
         String lastStatus;
         final Set<String> seenIds = new HashSet<>();
-        final List<String> buffer = new ArrayList<>();
+        // Mỗi phần tử là 1 dòng: {id, title, image}
+        final List<String[]> buffer = new ArrayList<>();
         int filePage = 0;
         int totalSaved = 0;
     }
@@ -439,11 +440,12 @@ public class SearchProductsController {
         JsonArray items = data.has("items") && data.get("items").isJsonArray() ? data.getAsJsonArray("items") : new JsonArray();
         for (JsonElement item : items) {
             if (!item.isJsonObject()) continue;
-            String id = str(item.getAsJsonObject(), "itemId");
+            JsonObject obj = item.getAsJsonObject();
+            String id = str(obj, "itemId");
             if (id != null) {
                 id = id.trim();
                 if (!id.isEmpty() && s.seenIds.add(id)) {
-                    s.buffer.add(id);
+                    s.buffer.add(new String[]{id, nullToEmpty(str(obj, "title")), normalizeImageUrl(str(obj, "image"))});
                 }
             }
         }
@@ -467,7 +469,7 @@ public class SearchProductsController {
 
     private void writeFullChunks(CrawlSession s) {
         while (s.buffer.size() >= IDS_PER_FILE) {
-            List<String> chunk = new ArrayList<>(s.buffer.subList(0, IDS_PER_FILE));
+            List<String[]> chunk = new ArrayList<>(s.buffer.subList(0, IDS_PER_FILE));
             s.buffer.subList(0, IDS_PER_FILE).clear();
             saveChunk(s, chunk, "");
         }
@@ -476,13 +478,13 @@ public class SearchProductsController {
     /** Phần còn lại (< 60 id): vẫn ghi ra file cuối để không mất dữ liệu. */
     private void flushRemainder(CrawlSession s) {
         if (!s.buffer.isEmpty()) {
-            List<String> chunk = new ArrayList<>(s.buffer);
+            List<String[]> chunk = new ArrayList<>(s.buffer);
             s.buffer.clear();
             saveChunk(s, chunk, " (file cuối)");
         }
     }
 
-    private void saveChunk(CrawlSession s, List<String> chunk, String note) {
+    private void saveChunk(CrawlSession s, List<String[]> chunk, String note) {
         s.filePage++;
         try {
             s.totalSaved += writeIdsFile(s.folder, s.filePrefix, s.filePage, chunk);
@@ -602,29 +604,50 @@ public class SearchProductsController {
     }
 
     /**
-     * Ghi file .xlsx: Sheet1, dòng 1 là tiêu đề "ProductIds", mỗi id một dòng, ô kiểu String + định dạng Text ("@").
+     * Ghi file .xlsx: Sheet1, dòng 1 là tiêu đề ProductIds | Title | Image, mỗi sản phẩm một dòng.
+     * Mọi ô đều kiểu String + định dạng Text ("@") để Excel không đổi id 16 chữ số thành dạng 3.25681E+15.
      */
-    private int writeIdsFile(File folder, String filePrefix, int filePage, List<String> ids) throws IOException {
+    private int writeIdsFile(File folder, String filePrefix, int filePage, List<String[]> rows) throws IOException {
         File file = new File(folder, filePrefix + "_page" + filePage + ".xlsx");
+        String[] headers = {"ProductIds", "Title", "Image"};
         try (XSSFWorkbook workbook = new XSSFWorkbook();
              FileOutputStream out = new FileOutputStream(file)) {
             Sheet sheet = workbook.createSheet("Sheet1");
             CellStyle textStyle = workbook.createCellStyle();
             textStyle.setDataFormat(workbook.createDataFormat().getFormat("@"));
-            sheet.setDefaultColumnStyle(0, textStyle);
 
-            sheet.createRow(0).createCell(0).setCellValue("ProductIds");
+            Row header = sheet.createRow(0);
+            for (int c = 0; c < headers.length; c++) {
+                sheet.setDefaultColumnStyle(c, textStyle);
+                header.createCell(c).setCellValue(headers[c]);
+            }
             int rowIndex = 1;
-            for (String id : ids) {
+            for (String[] values : rows) {
                 Row row = sheet.createRow(rowIndex++);
-                Cell cell = row.createCell(0);
-                cell.setCellStyle(textStyle);
-                cell.setCellValue(id); // setCellValue(String) => CellType.STRING
+                for (int c = 0; c < headers.length; c++) {
+                    Cell cell = row.createCell(c);
+                    cell.setCellStyle(textStyle);
+                    // Excel giới hạn 32.767 ký tự mỗi ô
+                    String v = values[c] == null ? "" : values[c];
+                    cell.setCellValue(v.length() > 32767 ? v.substring(0, 32767) : v); // CellType.STRING
+                }
             }
             sheet.setColumnWidth(0, 22 * 256);
+            sheet.setColumnWidth(1, 60 * 256);
+            sheet.setColumnWidth(2, 60 * 256);
             workbook.write(out);
         }
-        return ids.size();
+        return rows.size();
+    }
+
+    private static String nullToEmpty(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    /** Link ảnh từ AliExpress đôi khi thiếu scheme ("//ae01.alicdn.com/...") → thêm https: để mở được. */
+    private static String normalizeImageUrl(String url) {
+        String u = nullToEmpty(url);
+        return u.startsWith("//") ? "https:" + u : u;
     }
 
     /** Bỏ ký tự không hợp lệ trong tên file Windows. */

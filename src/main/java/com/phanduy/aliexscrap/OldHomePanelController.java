@@ -69,6 +69,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import javafx.scene.control.TableCell;
 import javafx.util.Callback;
 import javafx.scene.layout.Region;
+import javafx.scene.layout.HBox;
 import javafx.concurrent.Task;
 import javafx.geometry.Insets;
 import javafx.scene.control.ProgressBar;
@@ -108,6 +109,9 @@ public class OldHomePanelController {
     @FXML private Label remainRequestLabel;
     @FXML private Label downloadImageLabel;
     @FXML private Label statusLabel;
+    // Run Local Product: tiến độ thành công / tổng số sản phẩm trong file
+    @FXML private HBox localProgressBox;
+    @FXML private Label localProgressLabel;
     @FXML private ImageView socketStatusIcon;
 
     @FXML private TableView<CrawlTaskStatus> crawlTable;
@@ -152,6 +156,11 @@ public class OldHomePanelController {
     private boolean isRunning = false;
     // Trạng thái Run Local Product (chạy khi chưa bấm Start)
     private boolean isLocalRunning = false;
+    // Đếm kết quả Run Local Product (cập nhật trên FX thread); localProgressRunId để bỏ qua kết quả của lần chạy cũ
+    private int localProgressRunId = 0;
+    private int localTotalProducts = 0;
+    private int localSuccessCount = 0;
+    private int localFailCount = 0;
     // Đã check license thành công (updateAppInfo) — điều kiện để bật Run Local Product
     private boolean isAppInfoReady = false;
     private int localRunId = 0;
@@ -1018,12 +1027,25 @@ public class OldHomePanelController {
             String localCacheName = "Local_" + fileName;
             System.out.println("Run Local Product signature=" + runSignature);
 
+            // Tiến độ: thành công / tổng số sản phẩm trong file
+            int totalProducts = 0;
+            for (ProductPage productPage : pages) {
+                totalProducts += productPage.getIds().size();
+            }
+            startLocalProgress(totalProducts);
+            final int progressRunId = localProgressRunId;
+            java.util.function.Consumer<Boolean> productResultListener =
+                    success -> Platform.runLater(() -> onLocalProductResult(progressRunId, success));
+
             int submitted = 0;
             for (ProductPage productPage : pages) {
                 // linkSheetId = GoogleSheetID để gọi ggsheet/updateCrawlSignature (kèm thông tin store)
-                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName)) {
+                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName, productResultListener)) {
                     submitted++;
                 }
+            }
+            if (submitted == 0) {
+                finishLocalProgress(null);
             }
 
             if (manageLocal && submitted > 0) {
@@ -1279,6 +1301,7 @@ public class OldHomePanelController {
     }
 
     private void exitLocalRunningState(String message) {
+        finishLocalProgress(message);
         isLocalRunning = false;
         localPendingTasks = 0;
         localRunId++; // bỏ qua callback của lần chạy cũ
@@ -1306,6 +1329,42 @@ public class OldHomePanelController {
                 task.setProgress("Stop");
             }
         }
+    }
+
+    /** Bắt đầu đếm tiến độ cho lần Run Local Product mới. Chạy trên FX thread. */
+    private void startLocalProgress(int totalProducts) {
+        localProgressRunId++;
+        localTotalProducts = totalProducts;
+        localSuccessCount = 0;
+        localFailCount = 0;
+        localProgressBox.setVisible(true);
+        localProgressBox.setManaged(true);
+        updateLocalProgressUi(null);
+    }
+
+    /** Kết quả 1 sản phẩm từ thread crawl (đã chuyển sang FX thread). */
+    private void onLocalProductResult(int runId, boolean success) {
+        if (runId != localProgressRunId) {
+            return; // kết quả của lần chạy cũ
+        }
+        if (success) {
+            localSuccessCount++;
+        } else {
+            localFailCount++;
+        }
+        updateLocalProgressUi(null);
+    }
+
+    /** Lần chạy kết thúc (hoàn tất / dừng): giữ lại số liệu cuối, ghi thêm trạng thái. */
+    private void finishLocalProgress(String message) {
+        if (localProgressBox.isVisible()) {
+            localProgressRunId++; // từ giờ bỏ qua kết quả đến muộn
+            updateLocalProgressUi(message == null ? "Đã kết thúc" : message.replace("!", ""));
+        }
+    }
+
+    private void updateLocalProgressUi(String finishedNote) {
+        localProgressLabel.setText("Thành công: " + localSuccessCount + "/" + localTotalProducts + " sản phẩm");
     }
 
     // Chạy trên FX thread
@@ -1422,13 +1481,13 @@ public class OldHomePanelController {
     }
 
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null);
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null);
     }
 
     /**
      * @return true nếu task đã được đưa vào executor
      */
-    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName) {
+    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, java.util.function.Consumer<Boolean> productResultListener) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1496,6 +1555,7 @@ public class OldHomePanelController {
             );
             if (isLocalRun) {
                 crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
+                crawlThread.setProductResultListener(productResultListener);
             }
             CrawlExecutor.executeThread(crawlThread, onDone);
             return true;

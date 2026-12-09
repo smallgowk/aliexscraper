@@ -5,6 +5,8 @@ import com.google.gson.JsonElement;
 import com.phanduy.aliexscrap.config.Configs;
 import com.phanduy.aliexscrap.controller.DownloadManager;
 import com.phanduy.aliexscrap.controller.SocketManager;
+import com.phanduy.aliexscrap.controller.RemainRequestHub;
+import com.phanduy.aliexscrap.interfaces.LocalFileRunner;
 import com.phanduy.aliexscrap.controller.NetworkMonitor;
 import com.phanduy.aliexscrap.controller.inputprocess.InputDataConfig;
 import com.phanduy.aliexscrap.controller.inputprocess.SnakeReadOrderInfoSvs;
@@ -156,6 +158,8 @@ public class OldHomePanelController {
     private boolean isRunning = false;
     // Trạng thái Run Local Product (chạy khi chưa bấm Start)
     private boolean isLocalRunning = false;
+    // "Fetching search data" của màn hình Search Products đang mượn luồng Run Local Product
+    private volatile boolean isExternalRunning = false;
     // Đếm kết quả Run Local Product (cập nhật trên FX thread); localProgressRunId để bỏ qua kết quả của lần chạy cũ
     private int localProgressRunId = 0;
     private int localTotalProducts = 0;
@@ -180,6 +184,12 @@ public class OldHomePanelController {
     public void initialize() throws URISyntaxException {
         // Gán instance hiện tại
         instance = this;
+        // Remain request dùng chung với màn hình Search Products
+        RemainRequestHub.getInstance().addListener(value -> Platform.runLater(() -> {
+            remainRequest.setText("" + value);
+            remainRequest.setVisible(true);
+            remainRequestLabel.setVisible(true);
+        }));
         
         prefs = Preferences.userNodeForPackage(OldHomePanelController.class);
         String version = VersionUtils.getAppVersionFromResource();
@@ -469,6 +479,7 @@ public class OldHomePanelController {
         remainRequest.setText("" + checkInfoResponse.getRemainRequest());
         remainRequest.setVisible(true);
         remainRequestLabel.setVisible(true);
+        RemainRequestHub.getInstance().reset(checkInfoResponse.getRemainRequest());
 
         CrawlExecutor.initExecutor(checkInfoResponse.getMaxThreads());
         ExportFileExecutor.initExecutor(1);
@@ -565,15 +576,8 @@ public class OldHomePanelController {
                             if (!StringUtils.isEmpty(owner) && owner.equalsIgnoreCase(prefs.get("owner", null))) {
                                 String remainRequestValue = obj.has("remainRequest") ? obj.get("remainRequest").getAsString() : null;
                                 try {
-                                    long value = Long.parseLong(remainRequestValue);
-                                    String current = remainRequest.getText();
-                                    long currentValue = Long.parseLong(current);
-                                    if (currentValue > value) {
-                                        Platform.runLater(() -> {
-                                                    remainRequest.setText(value >= 0 ? remainRequestValue : "0");
-                                                }
-                                        );
-                                    }
+                                    // Hub chỉ nhận giá trị nhỏ hơn giá trị hiện tại, rồi cập nhật label ở cả 2 màn hình
+                                    RemainRequestHub.getInstance().publish(Integer.parseInt(remainRequestValue));
                                 } catch (NumberFormatException ex) {
                                     System.out.println(message + ": " + ex.getMessage());
                                 }
@@ -781,7 +785,7 @@ public class OldHomePanelController {
     private void clearTasksAndReloadCache() {
         Platform.runLater(() -> {
             // Đang Run Local Product: không xoá task local / không kéo extension cache vào
-            if (isLocalRunning) {
+            if (isLocalRunning || isExternalRunning) {
                 return;
             }
             if (!crawlTaskList.isEmpty()) {
@@ -1023,7 +1027,8 @@ public class OldHomePanelController {
             java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos =
                     ExcelReader.readLocalProductInfos(productIdsFilePath);
             System.out.println("Run Local Product: " + localProductInfos.size() + " products have id + title + images (getProduct/v3)");
-            System.out.println("Run Local Product region=" + localConfig[0] + " locale=" + localConfig[1] + " googleSheetId=" + localConfig[2]);
+            System.out.println("Run Local Product region=" + localConfig[0] + " locale=" + localConfig[1] + " googleSheetId=" + localConfig[2]
+                    + " choiceOnly=" + localConfig[3]);
 
             // Signature riêng cho mỗi lần chạy: <tên file>_<yyyyMMddHHmmss>
             String runSignature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
@@ -1038,13 +1043,14 @@ public class OldHomePanelController {
             }
             startLocalProgress(totalProducts);
             final int progressRunId = localProgressRunId;
-            java.util.function.Consumer<Boolean> productResultListener =
-                    success -> Platform.runLater(() -> onLocalProductResult(progressRunId, success));
+            com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener =
+                    (productId, success, error) -> Platform.runLater(() -> onLocalProductResult(progressRunId, success));
 
             int submitted = 0;
             for (ProductPage productPage : pages) {
                 // linkSheetId = GoogleSheetID để gọi ggsheet/updateCrawlSignature (kèm thông tin store)
-                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName, productResultListener, localProductInfos)) {
+                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName, productResultListener, localProductInfos,
+                        "true".equals(localConfig[3]))) {
                     submitted++;
                 }
             }
@@ -1288,7 +1294,7 @@ public class OldHomePanelController {
      */
     private void refreshFetchButtonState() {
         boolean socketConnected = socketManager != null && socketManager.isConnected();
-        fetchButton.setDisable(!isAppInfoReady || !socketConnected || isLocalRunning);
+        fetchButton.setDisable(!isAppInfoReady || !socketConnected || isLocalRunning || isExternalRunning);
     }
 
     /**
@@ -1388,31 +1394,17 @@ public class OldHomePanelController {
      * @return true nếu hợp lệ
      */
     private boolean prepareRunSettings() {
-        String configFile = configFileField.getText();
-        if (StringUtils.isEmpty(configFile)) {
-            AlertUtil.showError("", "Config file not selected!");
+        if (isExternalRunning) {
+            AlertUtil.showError("", "Search Products đang chạy Fetching search data, vui lòng đợi hoặc dừng trước!");
+            return false;
+        }
+        String error = validateConfigAndTemplate();
+        if (error != null) {
+            AlertUtil.showError("", error);
             return false;
         }
 
-        File checkFile = new File(configFile);
-        if (!checkFile.exists()) {
-            AlertUtil.showError("", "Config file does not exist!");
-            return false;
-        }
-
-        String templateFilePath = amzProductTemplate1Field.getText();
-        if (StringUtils.isEmpty(templateFilePath)) {
-            AlertUtil.showError("", "Amazon template not selected!");
-            return false;
-        }
-
-        checkFile = new File(templateFilePath);
-        if (!checkFile.exists()) {
-            AlertUtil.showError("", "Template file does not exist!");
-            return false;
-        }
-
-        Configs.excelSampleFilePath = templateFilePath;
+        Configs.excelSampleFilePath = amzProductTemplate1Field.getText();
 
         String output = FileOpener.getFileNameWithoutExtension(outputField.getText());
         if (StringUtils.isEmpty(output)) {
@@ -1424,6 +1416,141 @@ public class OldHomePanelController {
         Configs.updateDataPath();
         return true;
     }
+
+    /** @return null nếu Config file và Amazon template hợp lệ, ngược lại là thông báo lỗi */
+    private String validateConfigAndTemplate() {
+        String configFile = configFileField.getText();
+        if (StringUtils.isEmpty(configFile)) {
+            return "Config file not selected!";
+        }
+        if (!new File(configFile).exists()) {
+            return "Config file does not exist!";
+        }
+        String templateFilePath = amzProductTemplate1Field.getText();
+        if (StringUtils.isEmpty(templateFilePath)) {
+            return "Amazon template not selected!";
+        }
+        if (!new File(templateFilePath).exists()) {
+            return "Template file does not exist!";
+        }
+        return null;
+    }
+
+    public LocalFileRunner getLocalFileRunner() {
+        return localFileRunner;
+    }
+
+    /**
+     * Cho màn hình Search Products chạy "Fetching search data": mỗi file kết quả search chạy như Run Local Product
+     * (Config file + Amazon template của màn hình chính), xuất sản phẩm vào thư mục Output sản phẩm của Search Products.
+     */
+    private final LocalFileRunner localFileRunner = new LocalFileRunner() {
+        @Override
+        public String beginExternalRun(String productOutputFolder) {
+            if (isExternalRunning) return "Fetching search data đang chạy!";
+            if (isRunning) return "Màn hình chính đang ở chế độ Start (nhận từ extension), hãy Stop trước!";
+            if (isLocalRunning) return "Run Local Product đang chạy ở màn hình chính, hãy đợi hoặc dừng trước!";
+            if (!isAppInfoReady) return "Chưa kiểm tra xong license ở màn hình chính!";
+            String error = validateConfigAndTemplate();
+            if (error != null) return "Màn hình chính: " + error;
+
+            Configs.excelSampleFilePath = amzProductTemplate1Field.getText();
+            Configs.TOOL_DATA_PATH = productOutputFolder;
+            Configs.updateDataPath();
+
+            isExternalRunning = true;
+            startButton.setDisable(true);
+            refreshFetchButtonState();
+            syncCache.setDisable(true);
+            statusLabel.setVisible(true);
+            statusLabel.setText("Search Products đang chạy Fetching search data...");
+            return null;
+        }
+
+        @Override
+        public void endExternalRun() {
+            if (!isExternalRunning) return;
+            isExternalRunning = false;
+            startButton.setDisable(socketManager == null || !socketManager.isConnected());
+            refreshFetchButtonState();
+            statusLabel.setVisible(false);
+            statusLabel.setText("");
+            if (!crawlTaskList.isEmpty()) {
+                clearButton.setDisable(false);
+            }
+        }
+
+        @Override
+        public int countProducts(File file) {
+            try {
+                int total = 0;
+                for (ProductPage page : ExcelReader.readProductIdsFromExcel(file.getAbsolutePath())) {
+                    total += page.getIds().size();
+                }
+                return total;
+            } catch (Exception e) {
+                return -1;
+            }
+        }
+
+        @Override
+        public String runFileBlocking(File file, com.phanduy.aliexscrap.interfaces.ProductResultListener listener) throws InterruptedException {
+            String path = file.getAbsolutePath();
+            ArrayList<ProductPage> pages;
+            try {
+                pages = ExcelReader.readProductIdsFromExcel(path);
+            } catch (Exception e) {
+                return "không đọc được file: " + e.getMessage();
+            }
+            if (pages.isEmpty()) {
+                return "file không có product ID";
+            }
+            // {region, locale, googleSheetId} từ sheet Config (file search ghi sẵn theo thị trường đã chọn)
+            String[] localConfig = ExcelReader.readLocalRunConfig(path);
+            java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos =
+                    ExcelReader.readLocalProductInfos(path);
+            String fileName = file.getName().replaceFirst("[.][^.]+$", "");
+            String runSignature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
+            String localCacheName = "Local_" + fileName;
+
+            // Stop / Clear / mất license đều gọi CrawlExecutor.shutdownNow() → tăng generation → thoát chờ
+            int generation = CrawlExecutor.getRunGeneration();
+            java.util.concurrent.Semaphore done = new java.util.concurrent.Semaphore(0);
+            java.util.concurrent.FutureTask<Integer> submit = new java.util.concurrent.FutureTask<>(() -> {
+                int submitted = 0;
+                for (ProductPage productPage : pages) {
+                    if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(),
+                            false, true, done::release, localConfig[0], localConfig[1], localCacheName,
+                            listener, localProductInfos, "true".equals(localConfig[3]))) {
+                        submitted++;
+                    }
+                }
+                return submitted;
+            });
+            Platform.runLater(submit); // startCrawling cập nhật UI nên chạy trên FX thread
+            int submitted;
+            try {
+                submitted = submit.get();
+            } catch (java.util.concurrent.ExecutionException e) {
+                return "lỗi khởi tạo crawl: " + e.getCause();
+            }
+            if (submitted == 0) {
+                return "không khởi tạo được crawl (kiểm tra Config file ở màn hình chính)";
+            }
+            while (!done.tryAcquire(submitted, 500, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (CrawlExecutor.getRunGeneration() != generation) {
+                    return "đã dừng";
+                }
+            }
+            return null;
+        }
+
+        @Override
+        public void stopExternalRun() {
+            CrawlExecutor.shutdownNow();
+            Platform.runLater(OldHomePanelController.this::markUnfinishedTasksStopped);
+        }
+    };
 
     @FXML
     private void onStart() throws URISyntaxException {
@@ -1485,13 +1612,13 @@ public class OldHomePanelController {
     }
 
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, null);
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, null, false);
     }
 
     /**
      * @return true nếu task đã được đưa vào executor
      */
-    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, java.util.function.Consumer<Boolean> productResultListener, java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos) {
+    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener, java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos, boolean localChoiceOnly) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1558,6 +1685,7 @@ public class OldHomePanelController {
                     isLocalRun
             );
             if (isLocalRun) {
+                crawlThread.setChoiceOnly(localChoiceOnly);
                 crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
                 crawlThread.setProductResultListener(productResultListener);
                 crawlThread.setLocalProductInfos(localProductInfos);
@@ -1610,9 +1738,10 @@ public class OldHomePanelController {
 
         @Override
         public void updateRemainRequest(int remainRequestCount) {
-//            Platform.runLater(() -> {
-//                remainRequest.setText("" + remainRequestCount);
-//            });
+            // Response thiếu remainRequest sẽ là 0: bỏ qua (giá trị 0 thật vẫn đến qua socket UPDATE_REQUEST)
+            if (remainRequestCount > 0) {
+                RemainRequestHub.getInstance().publish(remainRequestCount);
+            }
         }
     };
 
@@ -1645,6 +1774,7 @@ public class OldHomePanelController {
             FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/phanduy/aliexscrap/SearchProductsPanel.fxml"));
             Parent root = loader.load();
             SearchProductsController controller = loader.getController();
+            controller.setLocalFileRunner(localFileRunner);
 
             Stage stage = new Stage();
             stage.getIcons().add(new Image(getClass().getResourceAsStream("/image/aliexscrap.png")));

@@ -16,6 +16,10 @@ public class RapidSearchCrawlReq {
     public String jobId;
     public Integer page;
     public Integer pageSize;
+    /** Start: server bỏ sản phẩm được đánh giá dưới 4 sao, giữ sản phẩm chưa có đánh giá (giống bộ lọc "4★ & up" trên web). */
+    public Boolean fourStarsUp;
+    /** Start: server chỉ giữ hàng AliExpress Choice (chỉ hỗ trợ thị trường US). */
+    public Boolean choiceOnly;
 
     public static RapidSearchCrawlReq start(String diskSerialNumber, String module, String query, String region,
                                             String locale, String currency, int maxRequests, int parallelism) {

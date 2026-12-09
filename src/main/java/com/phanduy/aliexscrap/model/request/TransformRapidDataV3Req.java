@@ -11,6 +11,8 @@ public class TransformRapidDataV3Req extends TransformRapidDataReq {
     public String productId;
     public String title;
     public List<String> images;
+    /** Chỉ nhận hàng AliExpress Choice: server trả lỗi NOT_CHOICE cho sản phẩm không phải Choice. */
+    public boolean choiceOnly;
 
     public TransformRapidDataV3Req(TransformRapidDataReq base, String title, List<String> images) {
         super();

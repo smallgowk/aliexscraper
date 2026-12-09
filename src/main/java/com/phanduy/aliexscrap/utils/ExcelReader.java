@@ -289,12 +289,14 @@ public class ExcelReader {
      * Tìm dòng tiêu đề có cột "Region", "Language" và/hoặc "GoogleSheetID", giá trị nằm ở dòng ngay dưới.
      * Thiếu sheet/cột/giá trị thì dùng mặc định: region = US, locale = en_US,
      * googleSheetId = LOCAL_DEFAULT_GOOGLE_SHEET_ID.
-     * @return {region, locale, googleSheetId}
+     * Cột "Choice only" (Yes/No, do màn Search ghi): chỉ nhận hàng AliExpress Choice.
+     * @return {region, locale, googleSheetId, choiceOnly ("true" / "false")}
      */
     public static String[] readLocalRunConfig(String filePath) {
         String region = null;
         String locale = null;
         String googleSheetId = null;
+        String choiceOnly = null;
         try (FileInputStream fis = new FileInputStream(filePath);
              Workbook workbook = WorkbookFactory.create(fis)) {
             Sheet sheet = null;
@@ -311,6 +313,7 @@ public class ExcelReader {
                     int regionCol = -1;
                     int languageCol = -1;
                     int sheetIdCol = -1;
+                    int choiceCol = -1;
                     for (Cell cell : row) {
                         if (cell.getCellType() != CellType.STRING) continue;
                         String label = cell.getStringCellValue().trim();
@@ -319,14 +322,16 @@ public class ExcelReader {
                         if ("Region".equalsIgnoreCase(label)) regionCol = cell.getColumnIndex();
                         if ("Language".equalsIgnoreCase(label)) languageCol = cell.getColumnIndex();
                         if ("GoogleSheetID".equalsIgnoreCase(normalized)) sheetIdCol = cell.getColumnIndex();
+                        if ("ChoiceOnly".equalsIgnoreCase(normalized)) choiceCol = cell.getColumnIndex();
                     }
-                    if (regionCol == -1 && languageCol == -1 && sheetIdCol == -1) continue;
+                    if (regionCol == -1 && languageCol == -1 && sheetIdCol == -1 && choiceCol == -1) continue;
 
                     Row valueRow = sheet.getRow(r + 1);
                     if (valueRow != null) {
                         if (regionCol != -1) region = getCellValue(valueRow.getCell(regionCol)).trim();
                         if (languageCol != -1) locale = getCellValue(valueRow.getCell(languageCol)).trim();
                         if (sheetIdCol != -1) googleSheetId = getCellValue(valueRow.getCell(sheetIdCol)).trim();
+                        if (choiceCol != -1) choiceOnly = getCellValue(valueRow.getCell(choiceCol)).trim();
                     }
                     break;
                 }
@@ -337,8 +342,17 @@ public class ExcelReader {
         return new String[]{
                 region == null || region.isEmpty() ? LOCAL_DEFAULT_REGION : region.toUpperCase(),
                 locale == null || locale.isEmpty() ? LOCAL_DEFAULT_LOCALE : locale,
-                googleSheetId == null || googleSheetId.isEmpty() ? LOCAL_DEFAULT_GOOGLE_SHEET_ID : googleSheetId
+                googleSheetId == null || googleSheetId.isEmpty() ? LOCAL_DEFAULT_GOOGLE_SHEET_ID : googleSheetId,
+                String.valueOf(isYes(choiceOnly))
         };
+    }
+
+    /** "Yes" / "Y" / "true" / "1" / "x" (không phân biệt hoa thường). */
+    private static boolean isYes(String value) {
+        if (value == null) return false;
+        String v = value.trim().toLowerCase();
+        return v.equals("yes") || v.equals("y") || v.equals("true") || v.equals("1") || v.equals("x")
+                || v.equals("1.0") || v.equals("có");
     }
 
     /**

@@ -6,21 +6,28 @@ import com.google.gson.JsonObject;
 import com.phanduy.aliexscrap.api.ApiClient;
 import com.phanduy.aliexscrap.api.ApiResponse;
 import com.phanduy.aliexscrap.api.ApiService;
+import com.phanduy.aliexscrap.controller.RemainRequestHub;
 import com.phanduy.aliexscrap.controller.SocketManager;
+import com.phanduy.aliexscrap.interfaces.LocalFileRunner;
 import com.phanduy.aliexscrap.model.request.RapidSearchCrawlReq;
 import com.phanduy.aliexscrap.utils.AlertUtil;
 import com.phanduy.aliexscrap.utils.ComputerIdentifier;
 import com.phanduy.aliexscrap.utils.FileOpener;
 import com.phanduy.aliexscrap.utils.StringUtils;
+import javafx.animation.Animation;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
 import javafx.application.Platform;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Stage;
+import javafx.util.Duration;
 import retrofit2.Call;
 import retrofit2.Response;
 
@@ -36,9 +43,13 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 import java.util.prefs.Preferences;
 
@@ -57,14 +68,19 @@ public class SearchProductsController {
     private static final int IDS_PER_FILE = 60;
     private static final int MAX_RETRY = 3;
 
-    private static final int DEFAULT_MAX_REQUESTS = 500;
-    private static final int MAX_REQUESTS_LIMIT = 20000;   // server: tối đa 20000 cho mỗi lần start/resume
-    private static final int DEFAULT_PARALLELISM = 3;      // server: mặc định 3, tối đa 5
+    // Không giới hạn số request cho mỗi lần tìm: gửi mức tối đa server nhận (20000 / lần start, resume);
+    // job tự dừng khi hết quota request trong ngày (RapidRequestQuota trên server).
+    private static final int MAX_REQUESTS = 20000;
+    // Cố định 3 luồng (mặc định của server), không cho người dùng chỉnh
+    private static final int PARALLELISM = 3;
+    // Đếm lại số file trong Output Folder\SearchResults mỗi 2 giây (kể cả khi không chạy)
+    private static final double RESULTS_COUNT_REFRESH_SECONDS = 2;
     private static final long POLL_INTERVAL_MS = 4000;     // tài liệu: poll mỗi 3–5 giây
     private static final int MAX_STATUS_FAILS = 5;
-    // Lấy items trong lúc job chạy: chỉ lấy trang đã "ổn định" (cách cuối danh sách ITEMS_TAIL_MARGIN item),
-    // vì các luồng ghi song song có thể làm đổi thứ tự ở cuối. Khi job dừng sẽ quét lại toàn bộ để không sót.
-    private static final int ITEMS_PAGE_SIZE = 500;
+    // Lấy items trong lúc job chạy: mỗi lần poll đọc lại từ trước vị trí đã đọc ITEMS_TAIL_MARGIN item đến hết
+    // (bỏ trùng theo itemId), vì các luồng ghi song song có thể chèn item vào cuối lệch thứ tự một chút.
+    // Đủ 60 id là ghi file ngay. Khi job dừng sẽ quét lại toàn bộ để không sót.
+    private static final int ITEMS_PAGE_SIZE = 200;
     private static final int ITEMS_TAIL_MARGIN = 100;
     private static final int SWEEP_PAGE_SIZE = 1000;
 
@@ -73,18 +89,28 @@ public class SearchProductsController {
     private static final String STATUS_DONE = "DONE";
     private static final String STATUS_CANCELLED = "CANCELLED";
 
+    // Thư mục con trong Output Folder: kết quả Search và file sản phẩm của Fetching search data
+    private static final String SEARCH_RESULTS_DIR = "SearchResults";
+    private static final String SEARCH_PRODUCTS_DIR = "SearchProducts";
+
     private static final String REGION_US = "US";
-    private static final String REGION_AR = "AR";
+    private static final String REGION_SA = "SA";
 
     @FXML private TextField keywordField;
     @FXML private ComboBox<String> regionCombo;
-    @FXML private TextField maxRequestsField;
-    @FXML private ComboBox<Integer> parallelismCombo;
+    // Bộ lọc giống web AliExpress: Delivery & service → Choice, Quality & trust → ★★★★ & up
+    @FXML private CheckBox choiceCheckBox;
+    @FXML private CheckBox fourStarsCheckBox;
     @FXML private TextField outputFolderField;
     @FXML private Button browseOutputButton;
     @FXML private Button startStopButton;
     @FXML private Button resumeButton;
+    @FXML private Button fetchDataButton;
     @FXML private Label progressLabel;
+    @FXML private Label remainRequestLabel;
+    @FXML private Label searchResultsCountLabel;
+
+    private Timeline resultsCountTimeline;
     @FXML private TextArea logArea;
     @FXML private Label socketStatusLabel;
 
@@ -92,9 +118,22 @@ public class SearchProductsController {
     private final ApiService apiService = ApiClient.getClientNoLog().create(ApiService.class);
     private final String diskSerial = ComputerIdentifier.getDiskSerialNumber().replaceAll(" ", "-");
 
+    private static final String SEARCH_LABEL = "Search";
+    private static final String FETCH_LABEL = "Fetching search data";
+    private static final String FETCH_STOP_LABEL = "Dừng fetching";
+
     private volatile boolean running = false;
     private volatile boolean stopRequested = false;
     private Thread searchThread;
+
+    // "Fetching search data": chạy từng file trong thư mục Kết quả search qua luồng Run Local Product (màn hình chính).
+    // Không chạy cùng lúc với Search.
+    private LocalFileRunner localFileRunner;
+    private volatile boolean fetching = false;
+    private volatile boolean fetchStopRequested = false;
+
+    private final IntConsumer remainListener = value -> Platform.runLater(() ->
+            remainRequestLabel.setText("Còn " + value + " request trong ngày"));
 
     /**
      * Phiên crawl hiện tại: giữ lại sau khi job PAUSED để Resume tiếp tục ghi file nối tiếp
@@ -105,12 +144,18 @@ public class SearchProductsController {
         String keyword;
         File folder;
         String filePrefix;
+        String region;
+        String locale;
+        boolean choiceOnly;
+        boolean fourStarsUp;
         String lastStatus;
         final Set<String> seenIds = new HashSet<>();
-        // Mỗi phần tử là 1 dòng: {id, title, image}
+        // Mỗi phần tử là 1 dòng: {id, title, image, delivery, quality}
         final List<String[]> buffer = new ArrayList<>();
         int filePage = 0;
         int totalSaved = 0;
+        int filesWritten = 0;   // số file search đã ghi thành công
+        int itemCount = 0;      // số sản phẩm job đã tìm được
     }
 
     private volatile CrawlSession session;
@@ -128,17 +173,54 @@ public class SearchProductsController {
 
     @FXML
     public void initialize() {
-        regionCombo.getItems().addAll(REGION_US, REGION_AR);
-        regionCombo.setValue(prefs.get("searchRegion", REGION_US));
+        regionCombo.getItems().addAll(REGION_US, REGION_SA);
+        String savedRegion = prefs.get("searchRegion", REGION_US);
+        // Bản cũ lưu "AR" cho thị trường Ả Rập
+        regionCombo.setValue("AR".equals(savedRegion) ? REGION_SA : savedRegion);
         keywordField.setText(prefs.get("searchKeyword", ""));
         outputFolderField.setText(prefs.get("searchOutputFolder", ""));
-        maxRequestsField.setText(String.valueOf(prefs.getInt("searchMaxRequests", DEFAULT_MAX_REQUESTS)));
-        parallelismCombo.getItems().addAll(1, 2, 3, 4, 5);
-        parallelismCombo.setValue(prefs.getInt("searchParallelism", DEFAULT_PARALLELISM));
+        choiceCheckBox.setSelected(prefs.getBoolean("searchChoiceOnly", false));
+        fourStarsCheckBox.setSelected(prefs.getBoolean("searchFourStarsUp", false));
         progressLabel.setText("");
+        remainRequestLabel.setText("");
+        startStopButton.setText(SEARCH_LABEL);
+        fetchDataButton.setText(FETCH_LABEL);
 
         socketManager.registerCallback(socketCallback);
+        RemainRequestHub.getInstance().addListener(remainListener);
         updateStartButtonState();
+
+        outputFolderField.textProperty().addListener((obs, o, n) -> refreshSearchResultsCount());
+        refreshSearchResultsCount();
+        resultsCountTimeline = new Timeline(new KeyFrame(Duration.seconds(RESULTS_COUNT_REFRESH_SECONDS),
+                e -> refreshSearchResultsCount()));
+        resultsCountTimeline.setCycleCount(Animation.INDEFINITE);
+        resultsCountTimeline.play();
+    }
+
+    /** File kết quả search (.xlsx, bỏ file khoá tạm ~$ của Excel) trong Output Folder\SearchResults. */
+    private static File[] listSearchResultFiles(File searchFolder) {
+        File[] files = searchFolder.listFiles(f -> f.isFile()
+                && f.getName().toLowerCase().endsWith(".xlsx")
+                && !f.getName().startsWith("~$"));
+        return files == null ? new File[0] : files;
+    }
+
+    /** Chạy trên FX thread: hiển thị số file đang có trong Output Folder\SearchResults. */
+    private void refreshSearchResultsCount() {
+        String outputFolder = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
+        if (outputFolder.isEmpty()) {
+            searchResultsCountLabel.setText("");
+            return;
+        }
+        File searchFolder = new File(outputFolder, SEARCH_RESULTS_DIR);
+        int count = searchFolder.isDirectory() ? listSearchResultFiles(searchFolder).length : 0;
+        searchResultsCountLabel.setText("File trong " + SEARCH_RESULTS_DIR + ": " + count);
+    }
+
+    /** Màn hình chính truyền vào để Fetching search data dùng luồng Run Local Product. */
+    public void setLocalFileRunner(LocalFileRunner runner) {
+        this.localFileRunner = runner;
     }
 
     /**
@@ -147,7 +229,13 @@ public class SearchProductsController {
      */
     public void shutdown() {
         stopRequested = true;
+        if (fetching) {
+            fetchStopRequested = true;
+            if (localFileRunner != null) localFileRunner.stopExternalRun();
+        }
         socketManager.unregisterCallback(socketCallback);
+        RemainRequestHub.getInstance().removeListener(remainListener);
+        if (resultsCountTimeline != null) resultsCountTimeline.stop();
     }
 
     private boolean isSocketConnected() {
@@ -169,14 +257,18 @@ public class SearchProductsController {
     private void updateStartButtonState() {
         boolean connected = isSocketConnected();
         if (!running) {
-            startStopButton.setDisable(!connected);
+            // Search và Fetching search data không chạy cùng lúc
+            startStopButton.setDisable(!connected || fetching);
+        }
+        if (!fetching) {
+            fetchDataButton.setDisable(!connected || running);
         }
         CrawlSession s = session;
         boolean canResume = !running && s != null && s.jobId != null && STATUS_PAUSED.equals(s.lastStatus);
         resumeButton.setVisible(canResume);
         resumeButton.setManaged(canResume);
-        resumeButton.setDisable(!connected);
-        socketStatusLabel.setText(connected ? "" : "Socket chưa kết nối - không thể Start search");
+        resumeButton.setDisable(!connected || fetching);
+        socketStatusLabel.setText(connected ? "" : "Socket chưa kết nối - không thể Search / Fetching search data");
         socketStatusLabel.setVisible(!connected);
         socketStatusLabel.setManaged(!connected);
     }
@@ -201,12 +293,16 @@ public class SearchProductsController {
         FileOpener.openFileOrFolder(outputFolderField.getText());
     }
 
+
     @FXML
     private void onStartStop() {
         if (running) {
             stopRequested = true;
             startStopButton.setDisable(true);
             log("Đang dừng... (lưu nốt các sản phẩm đã tìm được)");
+            return;
+        }
+        if (fetching) {
             return;
         }
         if (!isSocketConnected()) {
@@ -220,49 +316,60 @@ public class SearchProductsController {
             AlertUtil.showError("", "Keyword is empty!");
             return;
         }
-        Integer maxRequests = readMaxRequests();
-        if (maxRequests == null) return;
         String outputFolder = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
         if (outputFolder.isEmpty()) {
             AlertUtil.showError("", "Output folder not selected!");
             return;
         }
-        File folder = new File(outputFolder);
-        if (!folder.exists() && !folder.mkdirs()) {
-            AlertUtil.showError("", "Cannot create output folder!");
+        // Kết quả search lưu vào Output Folder\SearchResults (chưa có thì tạo)
+        File folder = new File(outputFolder, SEARCH_RESULTS_DIR);
+        if (!folder.isDirectory() && !folder.mkdirs()) {
+            AlertUtil.showError("", "Cannot create folder " + folder.getAbsolutePath() + "!");
             return;
         }
-        int parallelism = readParallelism();
-
         String regionOption = regionCombo.getValue() == null ? REGION_US : regionCombo.getValue();
         prefs.put("searchKeyword", keyword);
         prefs.put("searchRegion", regionOption);
         prefs.put("searchOutputFolder", outputFolder);
+        boolean choiceOnly = choiceCheckBox.isSelected();
+        boolean fourStarsUp = fourStarsCheckBox.isSelected();
+        prefs.putBoolean("searchChoiceOnly", choiceOnly);
+        prefs.putBoolean("searchFourStarsUp", fourStarsUp);
 
         CrawlSession s = new CrawlSession();
+        s.choiceOnly = choiceOnly;
+        s.fourStarsUp = fourStarsUp;
         s.keyword = keyword;
         s.folder = folder;
         s.filePrefix = sanitizeFileName(keyword) + "_" + new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
-        session = s;
 
-        // UI "AR" = thị trường Ả Rập: region SA, locale ar_MA (giống Configs.regionMap)
-        String region = REGION_AR.equals(regionOption) ? "SA" : "US";
-        String locale = REGION_AR.equals(regionOption) ? "ar_MA" : "en_US";
+        // "SA" = thị trường Ả Rập: region SA, locale ar_MA (giống Configs.regionMap)
+        String region = REGION_SA.equals(regionOption) ? "SA" : "US";
+        String locale = REGION_SA.equals(regionOption) ? "ar_MA" : "en_US";
+        // Ghi vào sheet Config của file kết quả để Fetching search data lấy đúng thị trường
+        s.region = region;
+        s.locale = locale;
+        session = s;
         launch(() -> {
-            log("Bắt đầu tìm \"" + keyword + "\" (thị trường " + regionOption
-                    + ", tối đa " + maxRequests + " request, " + parallelism + " luồng)");
-            ApiResponse<JsonElement> body = callApi("start",
-                    () -> apiService.rapidCrawlStart(RapidSearchCrawlReq.start(diskSerial, MODULE, keyword,
-                            region, locale, CURRENCY, maxRequests, parallelism)));
+            log("Bắt đầu tìm \"" + keyword + "\" (thị trường " + regionOption + filterText(s) + ")");
+            RapidSearchCrawlReq startReq = RapidSearchCrawlReq.start(diskSerial, MODULE, keyword,
+                    region, locale, CURRENCY, MAX_REQUESTS, PARALLELISM);
+            // Lọc ngay trên server lúc Search, không tốn thêm request
+            startReq.fourStarsUp = fourStarsUp;
+            // Rapid chỉ cho biết hàng Choice ở thị trường US. Thị trường khác: kiểm tra lúc Fetching search data
+            // (sheet Config ghi "Choice only" = Yes)
+            startReq.choiceOnly = choiceOnly && "US".equals(region);
+            if (choiceOnly && !"US".equals(region)) {
+                log("Thị trường " + regionOption + ": Rapid không lọc được Choice lúc Search, "
+                        + "tool sẽ kiểm tra Choice cho từng sản phẩm lúc Fetching search data.");
+            }
+            ApiResponse<JsonElement> body = callApi("start", () -> apiService.rapidCrawlStart(startReq));
             JsonObject job = jobOf(body, "start");
             if (job == null) return;
             s.jobId = str(job, "id");
             int remain = body.getRemainRequest();
+            if (remain >= 0) RemainRequestHub.getInstance().publish(remain);
             log("Đã bắt đầu tìm (còn " + remain + " request trong ngày)");
-            if (remain >= 0 && remain < maxRequests) {
-                log("Cảnh báo: maxRequests (" + maxRequests + ") lớn hơn số request còn lại trong ngày (" + remain
-                        + "), job sẽ tự dừng khi hết quota ngày.");
-            }
             pollJob(s);
         });
     }
@@ -271,44 +378,180 @@ public class SearchProductsController {
     @FXML
     private void onResume() {
         CrawlSession s = session;
-        if (running || s == null || s.jobId == null) return;
+        if (running || fetching || s == null || s.jobId == null) return;
         if (!isSocketConnected()) {
             AlertUtil.showError("", "Socket chưa kết nối, chưa thể quản lý remain request. Vui lòng thử lại sau!");
             updateStartButtonState();
             return;
         }
-        Integer maxRequests = readMaxRequests();
-        if (maxRequests == null) return;
-        int parallelism = readParallelism();
         launch(() -> {
-            log("Chạy tiếp \"" + s.keyword + "\" (thêm " + maxRequests + " request, " + parallelism + " luồng)");
+            log("Chạy tiếp \"" + s.keyword + "\"");
             ApiResponse<JsonElement> body = callApi("resume",
                     () -> apiService.rapidCrawlResume(RapidSearchCrawlReq.resume(s.jobId, diskSerial, MODULE,
-                            maxRequests, parallelism)));
+                            MAX_REQUESTS, PARALLELISM)));
             if (jobOf(body, "resume") == null) return;
             pollJob(s);
         });
     }
 
-    private Integer readMaxRequests() {
-        int value;
-        try {
-            value = Integer.parseInt(maxRequestsField.getText().trim());
-        } catch (Exception e) {
-            value = -1;
+    /**
+     * Fetching search data: với từng file .xlsx trong thư mục Kết quả search, chạy luồng Run Local Product của
+     * màn hình chính (file có id + title + image → getProduct/v3, chỉ có id → v2), xuất vào thư mục Output sản phẩm.
+     * Chạy lần lượt từng file; bấm lại nút để dừng.
+     */
+    @FXML
+    private void onFetchSearchData() {
+        if (fetching) {
+            fetchStopRequested = true;
+            fetchDataButton.setDisable(true);
+            log("Đang dừng Fetching search data...");
+            if (localFileRunner != null) localFileRunner.stopExternalRun();
+            return;
         }
-        if (value < 1 || value > MAX_REQUESTS_LIMIT) {
-            AlertUtil.showError("", "Số request tối đa phải là số từ 1 đến " + MAX_REQUESTS_LIMIT + "!");
-            return null;
+        if (running) return;
+        if (localFileRunner == null) {
+            AlertUtil.showError("", "Không kết nối được với màn hình chính, hãy mở lại Search Products!");
+            return;
         }
-        prefs.putInt("searchMaxRequests", value);
-        return value;
+        if (!isSocketConnected()) {
+            AlertUtil.showError("", "Socket chưa kết nối, chưa thể quản lý remain request. Vui lòng thử lại sau!");
+            updateStartButtonState();
+            return;
+        }
+        String outputFolder = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
+        if (outputFolder.isEmpty()) {
+            AlertUtil.showError("", "Output folder not selected!");
+            return;
+        }
+        // Đọc file kết quả từ Output Folder\SearchResults, lưu sản phẩm vào Output Folder\SearchProducts
+        File searchFolder = new File(outputFolder, SEARCH_RESULTS_DIR);
+        if (!searchFolder.isDirectory()) {
+            AlertUtil.showError("", "Chưa có thư mục " + searchFolder.getAbsolutePath() + " (hãy Search trước)!");
+            return;
+        }
+        File productFolder = new File(outputFolder, SEARCH_PRODUCTS_DIR);
+        prefs.put("searchOutputFolder", outputFolder);
+
+        File[] found = listSearchResultFiles(searchFolder);
+        if (found.length == 0) {
+            AlertUtil.showAlert("Info", "Không có file .xlsx nào trong " + searchFolder.getAbsolutePath() + "!");
+            return;
+        }
+        // Theo thứ tự tạo file (page 1, 2, ...), cùng thời điểm thì theo tên
+        List<File> files = new ArrayList<>(Arrays.asList(found));
+        files.sort(Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
+
+        // Màn hình chính đặt thư mục xuất = SearchProducts (Configs.updateDataPath tự tạo nếu chưa có)
+        String error = localFileRunner.beginExternalRun(productFolder.getAbsolutePath());
+        if (error != null) {
+            AlertUtil.showError("", error);
+            return;
+        }
+        setFetchingUi(true);
+        fetchStopRequested = false;
+
+        Thread thread = new Thread(() -> {
+            try {
+                runFetch(files, productFolder);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log("Fetching search data bị ngắt.");
+            } catch (Exception e) {
+                log("Lỗi Fetching search data: " + e.getMessage());
+                e.printStackTrace();
+            } finally {
+                Platform.runLater(() -> {
+                    localFileRunner.endExternalRun();
+                    setFetchingUi(false);
+                });
+            }
+        }, "search-fetch-data");
+        thread.setDaemon(true);
+        thread.start();
     }
 
-    private int readParallelism() {
-        int value = parallelismCombo.getValue() == null ? DEFAULT_PARALLELISM : parallelismCombo.getValue();
-        prefs.putInt("searchParallelism", value);
-        return value;
+    /** Chạy trên background thread. */
+    private void runFetch(List<File> files, File productFolder) throws InterruptedException {
+        int[] fileTotals = new int[files.size()];
+        int totalProducts = 0;
+        for (int i = 0; i < files.size(); i++) {
+            fileTotals[i] = Math.max(0, localFileRunner.countProducts(files.get(i)));
+            totalProducts += fileTotals[i];
+        }
+        log("Fetching search data: " + files.size() + " file, " + totalProducts + " sản phẩm → "
+                + productFolder.getAbsolutePath());
+
+        AtomicInteger success = new AtomicInteger();
+        AtomicInteger failed = new AtomicInteger();
+        final int total = totalProducts;
+        int filesDone = 0;
+        String endNote = null;
+
+        for (int i = 0; i < files.size(); i++) {
+            if (fetchStopRequested) {
+                endNote = "Đã dừng";
+                break;
+            }
+            if (RemainRequestHub.getInstance().get() == 0) {
+                endNote = "Dừng: đã hết quota request trong ngày";
+                break;
+            }
+            File file = files.get(i);
+            final int fileIndex = i + 1;
+            AtomicInteger fileSuccess = new AtomicInteger();
+            AtomicInteger fileFailed = new AtomicInteger();
+            updateFetchProgress(fileIndex, files.size(), success.get(), failed.get(), total);
+            log("File " + fileIndex + "/" + files.size() + ": " + file.getName() + " (" + fileTotals[i] + " sản phẩm)");
+
+            String result = localFileRunner.runFileBlocking(file, (productId, ok, error) -> {
+                if (ok) {
+                    success.incrementAndGet();
+                    fileSuccess.incrementAndGet();
+                } else {
+                    failed.incrementAndGet();
+                    fileFailed.incrementAndGet();
+                    // Ghi rõ sản phẩm lỗi và nguyên nhân
+                    log("  ✗ Lỗi sản phẩm " + productId + " (" + file.getName() + "): "
+                            + (StringUtils.isEmpty(error) ? "không rõ nguyên nhân" : error));
+                }
+                updateFetchProgress(fileIndex, files.size(), success.get(), failed.get(), total);
+            });
+            if (result == null) {
+                filesDone++;
+                log("  → xong: thành công " + fileSuccess.get() + "/" + fileTotals[i]
+                        + (fileFailed.get() > 0 ? ", lỗi " + fileFailed.get() : ""));
+            } else {
+                log("  → " + result + " (thành công " + fileSuccess.get() + "/" + fileTotals[i] + ")");
+                if (fetchStopRequested || "đã dừng".equals(result)) {
+                    endNote = "Đã dừng";
+                    break;
+                }
+            }
+        }
+        updateFetchProgress(Math.min(files.size(), filesDone), files.size(), success.get(), failed.get(), total);
+        log((endNote == null ? "Hoàn tất" : endNote) + " Fetching search data: " + filesDone + "/" + files.size()
+                + " file, thành công " + success.get() + "/" + total + " sản phẩm"
+                + (failed.get() > 0 ? ", lỗi " + failed.get() : ""));
+    }
+
+    private void updateFetchProgress(int fileIndex, int fileCount, int success, int failed, int total) {
+        String text = "Fetching: file " + fileIndex + "/" + fileCount
+                + " | Thành công: " + success + "/" + total + " sản phẩm"
+                + (failed > 0 ? " | Lỗi: " + failed : "");
+        Platform.runLater(() -> progressLabel.setText(text));
+    }
+
+    private void setFetchingUi(boolean isFetching) {
+        fetching = isFetching;
+        fetchDataButton.setText(isFetching ? FETCH_STOP_LABEL : FETCH_LABEL);
+        fetchDataButton.setDisable(false);
+        updateStartButtonState(); // khoá / mở Search, Chạy tiếp
+        keywordField.setDisable(isFetching);
+        regionCombo.setDisable(isFetching);
+        choiceCheckBox.setDisable(isFetching);
+        fourStarsCheckBox.setDisable(isFetching);
+        outputFolderField.setDisable(isFetching);
+        browseOutputButton.setDisable(isFetching);
     }
 
     private void launch(Runnable work) {
@@ -330,13 +573,13 @@ public class SearchProductsController {
 
     private void setRunningUi(boolean isRunning) {
         running = isRunning;
-        startStopButton.setText(isRunning ? "Stop" : "Start");
+        startStopButton.setText(isRunning ? "Stop" : SEARCH_LABEL);
         startStopButton.setDisable(false);
         updateStartButtonState(); // hết chạy mà socket đang mất thì khoá Start; ẩn/hiện Resume
         keywordField.setDisable(isRunning);
         regionCombo.setDisable(isRunning);
-        maxRequestsField.setDisable(isRunning);
-        parallelismCombo.setDisable(isRunning);
+        choiceCheckBox.setDisable(isRunning);
+        fourStarsCheckBox.setDisable(isRunning);
         outputFolderField.setDisable(isRunning);
         browseOutputButton.setDisable(isRunning);
     }
@@ -347,7 +590,6 @@ public class SearchProductsController {
      * Bấm Stop → gọi cancel (giữ lại sản phẩm đã lấy).
      */
     private void pollJob(CrawlSession s) {
-        int fetchedPages = 0;      // số trang (ITEMS_PAGE_SIZE) đã lấy trong lúc job chạy
         int statusFails = 0;
         boolean cancelSent = false;
         String status = null;
@@ -381,23 +623,25 @@ public class SearchProductsController {
                 message = str(job, "message");
                 int itemCount = num(job, "itemCount");
                 int requestsUsed = num(job, "requestsUsed");
+                if (job.has("remainRequest") && !job.get("remainRequest").isJsonNull()) {
+                    RemainRequestHub.getInstance().publish(num(job, "remainRequest"));
+                }
                 if (itemCount != lastItemCount || requestsUsed != lastRequestsUsed) {
                     lastItemCount = itemCount;
                     lastRequestsUsed = requestsUsed;
                     String progress = statusText(status) + " | Sản phẩm: " + itemCount
-                            + " | Request đã dùng: " + requestsUsed + "/" + num(job, "maxRequests")
+                            + " | Request đã dùng: " + requestsUsed
                             + " | Trang đã quét: " + num(job, "pagesFetched")
                             + " | Nhóm tìm kiếm đã xong: " + num(job, "slicesDone")
-                            + " | Còn " + num(job, "remainRequest") + " request trong ngày";
-                    Platform.runLater(() -> progressLabel.setText(progress));
-                    log(progress);
+                            + (s.fourStarsUp || s.choiceOnly ? " | Bỏ qua do bộ lọc: " + num(job, "filteredOut") : "");
+                    s.itemCount = itemCount;
+                    updateSearchProgress(s);
+                    log(progress); // chi tiết chỉ ghi log
                 }
 
-                // Lấy dần các trang đã ổn định
-                while (STATUS_RUNNING.equals(status) && !stopRequested
-                        && (fetchedPages + 1) * ITEMS_PAGE_SIZE + ITEMS_TAIL_MARGIN <= itemCount) {
-                    if (fetchItemsPage(s, fetchedPages, ITEMS_PAGE_SIZE) < 0) break;
-                    fetchedPages++;
+                // Có sản phẩm mới thì tải về ngay (đủ 60 id là ghi file)
+                if (STATUS_RUNNING.equals(status) && !stopRequested && itemCount > s.seenIds.size()) {
+                    fetchNewItems(s);
                 }
                 if (!STATUS_RUNNING.equals(status)) break;
             }
@@ -419,8 +663,7 @@ public class SearchProductsController {
             log("Hoàn tất: " + summary + ". Đã lấy hết sản phẩm có thể tìm được cho từ khóa này.");
         } else if (STATUS_PAUSED.equals(status)) {
             log("Tạm dừng: " + toVietnamese(message) + " (" + summary + ")");
-            log("→ Bấm \"Chạy tiếp\" để tìm thêm (cộng thêm \"Số request tối đa\"). "
-                    + "Nếu hết quota request trong ngày thì đợi sang ngày mới. Nếu bị lỗi liên tiếp, thử giảm \"Số luồng\" xuống 1–2.");
+            log("→ Bấm \"Chạy tiếp\" để tìm thêm. Nếu hết quota request trong ngày thì đợi sang ngày mới.");
         } else if (STATUS_CANCELLED.equals(status)) {
             log("Đã dừng: " + summary);
         } else {
@@ -445,12 +688,27 @@ public class SearchProductsController {
             if (id != null) {
                 id = id.trim();
                 if (!id.isEmpty() && s.seenIds.add(id)) {
-                    s.buffer.add(new String[]{id, nullToEmpty(str(obj, "title")), normalizeImageUrl(str(obj, "image"))});
+                    s.buffer.add(new String[]{id, nullToEmpty(str(obj, "title")), normalizeImageUrl(str(obj, "image")),
+                            deliveryOf(obj), qualityOf(obj)});
                 }
             }
         }
         writeFullChunks(s);
         return num(data, "totalPages");
+    }
+
+    /**
+     * Đọc các item mới trong lúc job chạy: bắt đầu từ trang chứa vị trí (số id đã có − ITEMS_TAIL_MARGIN)
+     * đến trang cuối. Đọc lại phần đuôi để không sót item bị chèn lệch thứ tự; trùng thì bỏ qua theo itemId.
+     */
+    private void fetchNewItems(CrawlSession s) {
+        int page = Math.max(0, s.seenIds.size() - ITEMS_TAIL_MARGIN) / ITEMS_PAGE_SIZE;
+        while (!stopRequested) {
+            int totalPages = fetchItemsPage(s, page, ITEMS_PAGE_SIZE);
+            if (totalPages < 0) break;
+            page++;
+            if (page >= totalPages) break;
+        }
     }
 
     private void sweepAllItems(CrawlSession s) {
@@ -484,10 +742,19 @@ public class SearchProductsController {
         }
     }
 
+    /** Dòng trạng thái của Search: chỉ số sản phẩm đã tìm được và số file đã ghi (chi tiết xem log). */
+    private void updateSearchProgress(CrawlSession s) {
+        String text = "Đã tìm được: " + s.itemCount + " sản phẩm | Đã ghi: " + s.filesWritten + " file";
+        Platform.runLater(() -> progressLabel.setText(text));
+    }
+
     private void saveChunk(CrawlSession s, List<String[]> chunk, String note) {
         s.filePage++;
         try {
-            s.totalSaved += writeIdsFile(s.folder, s.filePrefix, s.filePage, chunk);
+            s.totalSaved += writeIdsFile(s.folder, s.filePrefix, s.filePage, chunk, s.region, s.locale,
+                    s.choiceOnly, s.fourStarsUp);
+            s.filesWritten++;
+            updateSearchProgress(s);
             log("Page " + s.filePage + ": đã lưu " + chunk.size() + " id" + note + " → " + s.filePrefix + "_page"
                     + s.filePage + ".xlsx (tổng " + s.totalSaved + ")");
         } catch (IOException e) {
@@ -528,6 +795,14 @@ public class SearchProductsController {
         return data;
     }
 
+    private static String filterText(CrawlSession s) {
+        if (!s.choiceOnly && !s.fourStarsUp) return "";
+        List<String> filters = new ArrayList<>();
+        if (s.choiceOnly) filters.add("Choice");
+        if (s.fourStarsUp) filters.add("★★★★ & up");
+        return ", lọc: " + String.join(" + ", filters);
+    }
+
     /** Đổi các message tiếng Anh của server (crawl) sang câu dễ hiểu cho người dùng. */
     private static String toVietnamese(String message) {
         if (StringUtils.isEmpty(message)) return "";
@@ -535,6 +810,9 @@ public class SearchProductsController {
         if (message.contains("Daily request limit") || message.contains("Quá hạn request trong 1 ngày"))
             return "đã hết quota request trong ngày";
         if (message.contains("too many crawl jobs")) return "server đang bận (đã đủ số lượt tìm chạy cùng lúc), vui lòng thử lại sau ít phút";
+        if (message.contains("Rapid key rejected"))
+            return "Rapid key của tài khoản bị RapidAPI từ chối (key sai, hết hạn hoặc chưa đăng ký gói AliExpress DataHub). "
+                    + "Vui lòng liên hệ admin kiểm tra key. Chi tiết: " + message;
         if (message.contains("empty/failed pages in a row")) return "bị lỗi hoặc không có kết quả nhiều lần liên tiếp (" + message + ")";
         if (message.contains("Server restarted")) return "server vừa khởi động lại";
         if (message.contains("No more results")) return "đã lấy hết kết quả có thể cho từ khóa này";
@@ -542,6 +820,7 @@ public class SearchProductsController {
         if (message.contains("only PAUSED jobs can be resumed")) return "lượt tìm này không ở trạng thái tạm dừng nên không chạy tiếp được";
         if (message.contains("job not found")) return "không tìm thấy lượt tìm trên server";
         if (message.contains("Rapid key not found")) return "tài khoản chưa được cấu hình Rapid key";
+        if (message.contains("Choice filter is only available")) return "bộ lọc Choice lúc Search chỉ dùng được cho thị trường US";
         return message;
     }
 
@@ -604,12 +883,14 @@ public class SearchProductsController {
     }
 
     /**
-     * Ghi file .xlsx: Sheet1, dòng 1 là tiêu đề ProductIds | Title | Image, mỗi sản phẩm một dòng.
+     * Ghi file .xlsx: Sheet1, dòng 1 là tiêu đề ProductIds | Title | Image | Delivery | Quality, mỗi sản phẩm một dòng.
      * Mọi ô đều kiểu String + định dạng Text ("@") để Excel không đổi id 16 chữ số thành dạng 3.25681E+15.
      */
-    private int writeIdsFile(File folder, String filePrefix, int filePage, List<String[]> rows) throws IOException {
+    private int writeIdsFile(File folder, String filePrefix, int filePage, List<String[]> rows,
+                             String region, String locale, boolean choiceOnly,
+                             boolean fourStarsUp) throws IOException {
         File file = new File(folder, filePrefix + "_page" + filePage + ".xlsx");
-        String[] headers = {"ProductIds", "Title", "Image"};
+        String[] headers = {"ProductIds", "Title", "Image", "Delivery", "Quality"};
         try (XSSFWorkbook workbook = new XSSFWorkbook();
              FileOutputStream out = new FileOutputStream(file)) {
             Sheet sheet = workbook.createSheet("Sheet1");
@@ -635,9 +916,42 @@ public class SearchProductsController {
             sheet.setColumnWidth(0, 22 * 256);
             sheet.setColumnWidth(1, 60 * 256);
             sheet.setColumnWidth(2, 60 * 256);
+            sheet.setColumnWidth(3, 12 * 256);
+            sheet.setColumnWidth(4, 10 * 256);
+
+            // Sheet Config (Region | Language | Choice only | 4 stars & up) để Run Local Product / Fetching search data
+            // dùng đúng thị trường và bộ lọc Choice. "4 stars & up" chỉ để biết (đã lọc lúc Search).
+            Sheet config = workbook.createSheet("Config");
+            Row configHeader = config.createRow(0);
+            configHeader.createCell(0).setCellValue("Region");
+            configHeader.createCell(1).setCellValue("Language");
+            configHeader.createCell(2).setCellValue("Choice only");
+            configHeader.createCell(3).setCellValue("4 stars & up");
+            Row configValue = config.createRow(1);
+            configValue.createCell(0).setCellValue(region == null ? "US" : region);
+            configValue.createCell(1).setCellValue(locale == null ? "en_US" : locale);
+            configValue.createCell(2).setCellValue(choiceOnly ? "Yes" : "No");
+            configValue.createCell(3).setCellValue(fourStarsUp ? "Yes" : "No");
             workbook.write(out);
         }
         return rows.size();
+    }
+
+    /** Cột Delivery: "Choice" khi server biết là hàng Choice, còn lại để trống. */
+    private static String deliveryOf(JsonObject item) {
+        JsonElement choice = item.get("choice");
+        return choice != null && choice.isJsonPrimitive() && choice.getAsBoolean() ? "Choice" : "";
+    }
+
+    /** Cột Quality: số sao đánh giá (vd 4.6), trống khi sản phẩm chưa có đánh giá. */
+    private static String qualityOf(JsonObject item) {
+        JsonElement rate = item.get("averageStarRate");
+        if (rate == null || !rate.isJsonPrimitive()) return "";
+        try {
+            return new java.math.BigDecimal(rate.getAsString()).stripTrailingZeros().toPlainString();
+        } catch (NumberFormatException e) {
+            return "";
+        }
     }
 
     private static String nullToEmpty(String value) {

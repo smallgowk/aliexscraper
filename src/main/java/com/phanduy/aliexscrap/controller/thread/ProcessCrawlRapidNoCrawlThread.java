@@ -56,19 +56,32 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     // Run Local Product: tên cache cố định theo file ID (signature có timestamp nên mỗi lần chạy khác nhau)
     String localCacheName = null;
 
-    // Run Local Product: báo kết quả từng sản phẩm (true = lấy được dữ liệu) để UI hiển thị thành công/tổng
-    private java.util.function.Consumer<Boolean> productResultListener;
+    // Run Local Product: báo kết quả từng sản phẩm (thành công / lỗi + nguyên nhân) để UI hiển thị
+    private com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener;
 
-    public void setProductResultListener(java.util.function.Consumer<Boolean> listener) {
+    public void setProductResultListener(com.phanduy.aliexscrap.interfaces.ProductResultListener listener) {
         this.productResultListener = listener;
     }
 
-    private void reportProductResult(boolean success) {
+    private void reportProductResult(String productId, boolean success, String error) {
         if (productResultListener != null && !CrawlExecutor.isStopRequested(runGeneration)) {
             try {
-                productResultListener.accept(success);
+                productResultListener.onResult(productId, success, success ? null : error);
             } catch (Exception ignore) { }
         }
+    }
+
+    /** Nguyên nhân lỗi từ response của server (message, kèm resultCode nếu có). */
+    private static String describeError(TransformCrawlResponse data) {
+        String message = data.getMessage();
+        String text = StringUtils.isEmpty(message) ? "server không trả dữ liệu" : message;
+        return data.getResultCode() != 0 ? text + " (resultCode " + data.getResultCode() + ")" : text;
+    }
+
+    private static String describeError(Exception e) {
+        String message = e.getMessage();
+        if (message != null && message.contains("NOT_CHOICE")) return "không phải hàng Choice (đã bỏ qua theo bộ lọc Choice)";
+        return StringUtils.isEmpty(message) ? e.getClass().getSimpleName() : message;
     }
 
     // Run Local Product: title/images theo product ID (từ file), dùng để gọi getProduct/v3 khi v2 lỗi
@@ -77,6 +90,13 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
     public void setLocalProductInfos(java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> infos) {
         this.localProductInfos = infos != null ? infos : java.util.Collections.emptyMap();
+    }
+
+    // Fetching search data với bộ lọc Choice (sheet Config của file search): chỉ nhận hàng Choice
+    private boolean choiceOnly;
+
+    public void setChoiceOnly(boolean choiceOnly) {
+        this.choiceOnly = choiceOnly;
     }
 
     public void setLocalRunInfo(String region, String locale, String cacheName) {
@@ -93,7 +113,9 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     private String getKeyCache(AliexStoreInfo aliexStoreInfo) {
         if (isLocalRun && !StringUtils.isEmpty(localCacheName)) {
             String date = new java.text.SimpleDateFormat("ddMMyyyy").format(new java.util.Date());
-            return localCacheName + "_" + date + "_" + toolParams.hashCode() + "_" + localRegion + "_" + localLocale;
+            // Lọc Choice dùng cache riêng: sản phẩm bị loại vì không phải Choice không làm hỏng lần chạy không lọc
+            return localCacheName + "_" + date + "_" + toolParams.hashCode() + "_" + localRegion + "_" + localLocale
+                    + (choiceOnly ? "_choice" : "");
         }
         String key = aliexStoreInfo.getKeyCache(toolParams);
         return isLocalRun ? key + "_" + localRegion + "_" + localLocale : key;
@@ -332,6 +354,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         com.phanduy.aliexscrap.model.LocalProductInfo info = localProductInfos.get(req.id);
         if (info != null && info.canUseV3()) {
             TransformRapidDataV3Req v3Req = new TransformRapidDataV3Req(req, info.title, info.images);
+            v3Req.choiceOnly = choiceOnly;
             return newTemplate
                     ? ApiCall.getInstance().getNewTemplateProductV3(v3Req)
                     : ApiCall.getInstance().getOldTemplateProductV3(v3Req);
@@ -375,6 +398,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
             String productId = items.get(j);
             boolean productOk = false;
+            String productError = null;
             TransformCrawlResponse res = CacheSvs.getInstance().getProductResFromCache(productId, keyCache);
             if (res == null) {
                 crawlCount++;
@@ -408,10 +432,13 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                             } catch (Exception ex) {
                                 System.out.println("" + ex.getMessage());
                             }
+                            // báo trước onStop (onStop dừng executor, sau đó kết quả bị bỏ qua)
+                            reportProductResult(productId, false, "hết quota request trong ngày: " + describeError(data));
                             crawlProcessListener.onStop(data.getMessage());
                             return false;
                         } else {
                             CacheSvs.getInstance().saveProductInfo(new TransformCrawlResponse(productId), keyCache);
+                            productError = describeError(data);
                             processStoreInfoSvs.processErrorProducts(productId, aliexStoreInfo.getStoreSign(), page, data.getMessage());
                         }
                     }
@@ -432,6 +459,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                         pushState(signature, pageNumber, "Post.");
                         return false;
                     }
+                    productError = describeError(e);
                     processStoreInfoSvs.processErrorProducts(productId, aliexStoreInfo.getStoreSign(), page, e.getMessage());
                 }
             } else {
@@ -449,7 +477,10 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                     }
                 }
             }
-            reportProductResult(productOk);
+            if (!productOk && productError == null) {
+                productError = "đã lỗi ở lần chạy trước (lưu trong cache nên không gọi lại API)";
+            }
+            reportProductResult(productId, productOk, productError);
             if (!isStop) {
                 pushState(
                         signature,
@@ -556,6 +587,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
             }
             String productId = getPageGGProducts.get(j);
             boolean productOk = false;
+            String productError = null;
             TransformCrawlResponse res = CacheSvs.getInstance().getProductResFromCache(productId, keyCache);
             if (res == null) {
                 crawlCount++;
@@ -584,6 +616,8 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                     } else {
                         if (data.getResultCode() == PRODUCT_LIMIT_IN_DAY) {
                             isStop = true;
+                            // báo trước onStop (onStop dừng executor, sau đó kết quả bị bỏ qua)
+                            reportProductResult(productId, false, "hết quota request trong ngày: " + describeError(data));
                             crawlProcessListener.onStop(data.getMessage());
                             UpdateCrawlSignatureReq updateCrawlSignatureReq = new UpdateCrawlSignatureReq(
                                     linkSheetId,
@@ -598,6 +632,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                             return false;
                         } else {
                             CacheSvs.getInstance().saveProductInfo(new TransformCrawlResponse(productId), keyCache);
+                            productError = describeError(data);
                             processStoreInfoSvs.processErrorProducts(productId, aliexStoreInfo.getStoreSign(), page, data.getMessage());
                         }
                     }
@@ -623,6 +658,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                         );
                         return  false;
                     }
+                    productError = describeError(e);
                     processStoreInfoSvs.processErrorProducts(productId, aliexStoreInfo.getStoreSign(), page, e.getMessage());
                 }
             } else {
@@ -645,7 +681,10 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                 }
             }
 
-            reportProductResult(productOk);
+            if (!productOk && productError == null) {
+                productError = "đã lỗi ở lần chạy trước (lưu trong cache nên không gọi lại API)";
+            }
+            reportProductResult(productId, productOk, productError);
             if (!isStop) {
                 pushState(
                         signature,

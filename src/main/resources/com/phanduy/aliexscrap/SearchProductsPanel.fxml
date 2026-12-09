@@ -5,7 +5,7 @@
 <?import javafx.scene.layout.*?>
 <VBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1"
       fx:controller="com.phanduy.aliexscrap.SearchProductsController"
-      spacing="10" prefWidth="560.0" prefHeight="650.0">
+      spacing="10" prefWidth="600.0" prefHeight="700.0">
     <padding>
         <Insets top="10" right="10" bottom="10" left="10"/>
     </padding>
@@ -24,21 +24,17 @@
         <ComboBox fx:id="regionCombo" prefWidth="100"/>
     </HBox>
     <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Số request tối đa:" minWidth="110"/>
-        <TextField fx:id="maxRequestsField" prefWidth="90">
-            <tooltip>
-                <Tooltip text="Số request được phép dùng cho lần tìm này (trừ vào quota request trong ngày).&#10;Khoảng 1 request được 15–20 sản phẩm mới ở đầu, càng về sau càng ít.&#10;Gợi ý: ~1.000 sản phẩm → 60–100; vài nghìn sản phẩm → 300–500.&#10;Khi bấm Chạy tiếp, đây là số request được cộng thêm."/>
-            </tooltip>
-        </TextField>
-        <Label text="Số luồng:"/>
-        <ComboBox fx:id="parallelismCombo" prefWidth="70">
-            <tooltip>
-                <Tooltip text="Số trang được tìm cùng lúc. Nhiều luồng thì chạy nhanh hơn nhưng dễ bị giới hạn tốc độ&#10;(lần thử lại vẫn bị tính request). Nên để 3; nếu tool hay báo lỗi thì giảm xuống 1–2."/>
-            </tooltip>
-        </ComboBox>
+        <Label text="Delivery &amp; service:" minWidth="110"/>
+        <CheckBox fx:id="choiceCheckBox" text="Choice"/>
+    </HBox>
+    <HBox spacing="10" alignment="CENTER_LEFT">
+        <Label text="Quality &amp; trust:" minWidth="110"/>
+        <CheckBox fx:id="fourStarsCheckBox" text="★★★★ &amp; up"/>
     </HBox>
     <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-           text="Tool tự chia từ khóa thành nhiều nhóm tìm kiếm nhỏ (theo cách sắp xếp và khoảng giá) để lấy được nhiều sản phẩm nhất. Số request tối đa: giới hạn request dùng cho lần tìm này (~1.000 sản phẩm: 60–100; vài nghìn: 300–500). Số luồng: số trang tìm cùng lúc, nên để 3 (tối đa 5, cao quá dễ bị lỗi). Di chuột vào từng ô để xem giải thích."/>
+           text="★★★★ &amp; up: bỏ sản phẩm được đánh giá dưới 4 sao (sản phẩm chưa có đánh giá vẫn giữ, giống web), lọc ngay khi Search (không tốn thêm request). Choice: chỉ giữ hàng Choice, lọc ngay khi Search (không tốn thêm request). Thị trường SA: Rapid không cho biết hàng Choice lúc Search, nên tool kiểm tra từng sản phẩm khi Fetching search data (sản phẩm bị bỏ qua vẫn tốn request)."/>
+    <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
+           text="Tool tự chia từ khóa thành nhiều nhóm tìm kiếm nhỏ để lấy được nhiều sản phẩm nhất, và tự dừng khi hết số request trong ngày."/>
 
     <!-- Output -->
     <HBox spacing="10" alignment="CENTER_LEFT">
@@ -46,11 +42,14 @@
         <Separator HBox.hgrow="ALWAYS"/>
     </HBox>
     <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Thư mục lưu:" minWidth="110"/>
+        <Label text="Output Folder:" minWidth="110"/>
         <TextField fx:id="outputFolderField" HBox.hgrow="ALWAYS"/>
         <Button fx:id="browseOutputButton" text="Browse..." onAction="#onBrowseOutputFolder"/>
         <Button text="Open" onAction="#onOpenOutputFolder"/>
     </HBox>
+    <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
+    <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
+           text="Search: lưu các file ID tìm được vào Output Folder\SearchResults. Fetching search data: lấy dữ liệu đầy đủ cho từng file trong SearchResults (giống Run Local Product, dùng Config file và Amazon template ở màn hình chính), lưu vào Output Folder\SearchProducts. Các thư mục này được tự tạo nếu chưa có. Sản phẩm đã lấy được lưu cache nên chạy lại không tốn thêm request."/>
 
     <Separator>
         <VBox.margin>
@@ -60,11 +59,13 @@
 
     <VBox alignment="CENTER" spacing="4">
         <HBox spacing="10" alignment="CENTER">
-            <Button fx:id="startStopButton" text="Start" prefWidth="120" onAction="#onStartStop"/>
+            <Button fx:id="startStopButton" text="Search" prefWidth="120" onAction="#onStartStop"/>
             <Button fx:id="resumeButton" text="Chạy tiếp" prefWidth="120" onAction="#onResume"
                     visible="false" managed="false"/>
+            <Button fx:id="fetchDataButton" text="Fetching search data" prefWidth="160" onAction="#onFetchSearchData"/>
         </HBox>
-        <Label fx:id="progressLabel" style="-fx-font-weight: bold;"/>
+        <Label fx:id="progressLabel" style="-fx-font-weight: bold;" wrapText="true"/>
+        <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue;"/>
         <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false"/>
     </VBox>
 

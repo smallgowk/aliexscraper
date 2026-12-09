@@ -7,6 +7,7 @@ package com.phanduy.aliexscrap.utils;
 
 import com.google.gson.Gson;
 import com.phanduy.aliexscrap.config.Configs;
+import com.phanduy.aliexscrap.model.LocalProductInfo;
 import com.phanduy.aliexscrap.model.ProductPage;
 import com.phanduy.aliexscrap.model.aliex.AliexOriginalInfo;
 import com.phanduy.aliexscrap.model.aliex.store.BaseStoreInfo;
@@ -407,6 +408,15 @@ public class Utils {
     }
 
     public static void saveProducts(String signature, String pageNumber, ArrayList<String> productIds) {
+        saveProducts(signature, pageNumber, productIds, null);
+    }
+
+    /**
+     * Mỗi dòng một sản phẩm: "id", hoặc "id<TAB>title<TAB>ảnh chính" khi extension gửi kèm title + ảnh
+     * (để chạy lại từ cache vẫn gọi được getProduct/v3).
+     */
+    public static void saveProducts(String signature, String pageNumber, ArrayList<String> productIds,
+                                    java.util.Map<String, LocalProductInfo> productInfos) {
         if (StringUtils.isEmpty(signature)) return;
         if (productIds == null || productIds.isEmpty()) return;
 
@@ -426,7 +436,7 @@ public class Utils {
                 if (sb.length() > 0) {
                     sb.append("\n");
                 }
-                sb.append(productId);
+                sb.append(productCacheLine(productId, productInfos == null ? null : productInfos.get(productId)));
             }
 
             // Mã hóa dữ liệu trước khi lưu
@@ -486,22 +496,42 @@ public class Utils {
                 return null;
             }
             ArrayList<String> productIds = new ArrayList<>();
+            java.util.Map<String, LocalProductInfo> productInfos = new HashMap<>();
             String[] lines = encryptedData.split("\n");
-            
+
             for (String line : lines) {
-                if (!StringUtils.isEmpty(line.trim())) {
-                    productIds.add(line.trim());
-                }
+                LocalProductInfo info = parseProductCacheLine(line);
+                if (info == null) continue;
+                productIds.add(info.id);
+                if (info.canUseV3()) productInfos.putIfAbsent(info.id, info);
             }
 
             System.out.println("Loaded " + productIds.size() + " product IDs from " + filePath);
             productPage.setIds(productIds);
+            productPage.setProductInfos(productInfos);
             return productPage;
 
         } catch (IOException ex) {
             Logger.getLogger(Utils.class.getName()).log(Level.SEVERE, null, ex);
             return null;
         }
+    }
+
+    static String productCacheLine(String productId, LocalProductInfo info) {
+        if (info == null || !info.canUseV3()) return productId;
+        return productId + "\t" + oneLine(info.title) + "\t" + oneLine(info.images.get(0));
+    }
+
+    static LocalProductInfo parseProductCacheLine(String line) {
+        if (line == null) return null;
+        String[] parts = line.replace("\r", "").split("\t", -1);
+        String id = parts[0].trim();
+        if (id.isEmpty()) return null;
+        return LocalProductInfo.of(id, parts.length > 1 ? parts[1] : null, parts.length > 2 ? parts[2] : null);
+    }
+
+    private static String oneLine(String s) {
+        return s == null ? "" : s.replaceAll("[\\t\\r\\n]+", " ").trim();
     }
 
     public static ArrayList<ProductPage> loadCacheData() {

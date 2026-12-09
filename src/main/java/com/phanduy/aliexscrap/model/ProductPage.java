@@ -1,11 +1,23 @@
 package com.phanduy.aliexscrap.model;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
 
 public class ProductPage {
     private String signature;
     private int pageNumber;
     private ArrayList<String> ids;
+    /** Title + ảnh chính extension gửi kèm (theo id); rỗng với cache cũ chỉ có id. */
+    private Map<String, LocalProductInfo> productInfos = new HashMap<>();
+
+    public Map<String, LocalProductInfo> getProductInfos() {
+        return productInfos;
+    }
+
+    public void setProductInfos(Map<String, LocalProductInfo> productInfos) {
+        this.productInfos = productInfos != null ? productInfos : new HashMap<>();
+    }
     
     public ProductPage() {}
     

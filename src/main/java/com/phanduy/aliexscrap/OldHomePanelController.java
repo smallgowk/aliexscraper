@@ -559,6 +559,9 @@ public class OldHomePanelController {
 //                                    String linkSheetName = obj.has("linkSheetName") ? obj.get("linkSheetName").getAsString() : null;
                             String pageNumber = obj.has("pageNumber") ? obj.get("pageNumber").getAsString() : null;
                             ArrayList<String> listProducts = parseListProducts(obj);
+                            // id + title + ảnh chính từ extension: sản phẩm đủ 3 thông tin gọi getProduct/v3, thiếu thì v2
+                            Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> productInfos =
+                                    com.phanduy.aliexscrap.model.LocalProductInfo.fromCrawlingMessage(obj);
                             prefs.put("linkSheetId", linkSheetId);
 
                             String machineId = ComputerIdentifier.getDiskSerialNumber(); // Thay bằng ID thực tế của máy
@@ -568,7 +571,7 @@ public class OldHomePanelController {
                             socketManager.send(registerFrame);
 
                             if (ComputerIdentifier.getDiskSerialNumber().equals(diskSerialNumber) && signature != null && pageNumber != null) {
-                                startCrawling(signature, linkSheetId, pageNumber, listProducts, true);
+                                startCrawling(signature, linkSheetId, pageNumber, listProducts, true, productInfos);
                             }
                         } else if (action.equalsIgnoreCase("UPDATE_REQUEST")){
                             String owner = obj.has("owner") ? obj.get("owner").getAsString() : null;
@@ -974,7 +977,7 @@ public class OldHomePanelController {
             String linkSheetId = prefs.get("linkSheetId", null);
             if (!StringUtils.isEmpty(linkSheetId)) {
                 for (ProductPage productPage : pages) {
-                    startCrawling(productPage.getSignature(), linkSheetId, productPage.getPageNumber(), productPage.getIds(), false);
+                    startCrawling(productPage.getSignature(), linkSheetId, productPage.getPageNumber(), productPage.getIds(), false, productPage.getProductInfos());
                 }
             }
         } else {
@@ -1611,8 +1614,10 @@ public class OldHomePanelController {
 //        client.connect();
     }
 
-    private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, null, false);
+    /** Chạy theo trang extension gửi về (socket) hoặc trang trong cache; productInfos có title + ảnh thì gọi v3. */
+    private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote,
+                               Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> productInfos) {
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, productInfos, false);
     }
 
     /**
@@ -1664,7 +1669,7 @@ public class OldHomePanelController {
             crawlTaskMap.put(key, status);
             Platform.runLater(() -> crawlTaskList.add(status));
             if (fromRemote) {
-                Utils.saveProducts(signature, pageNumber, listProducts);
+                Utils.saveProducts(signature, pageNumber, listProducts, localProductInfos);
             }
         } else {
             // Chạy lại page đã có trong bảng (vd sau khi Stop): reset trạng thái về Waiting
@@ -1684,11 +1689,12 @@ public class OldHomePanelController {
                     fromRemote,
                     isLocalRun
             );
+            // Run Local Product (file ID) và extension (socket / cache) đều có thể có title + ảnh: đủ thì gọi v3
+            crawlThread.setLocalProductInfos(localProductInfos);
             if (isLocalRun) {
                 crawlThread.setChoiceOnly(localChoiceOnly);
                 crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
                 crawlThread.setProductResultListener(productResultListener);
-                crawlThread.setLocalProductInfos(localProductInfos);
             }
             CrawlExecutor.executeThread(crawlThread, onDone);
             return true;

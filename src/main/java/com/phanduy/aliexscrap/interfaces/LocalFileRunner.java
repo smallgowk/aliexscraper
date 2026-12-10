@@ -24,10 +24,11 @@ public interface LocalFileRunner {
     int countProducts(File file);
 
     /**
-     * Chạy 1 file và chờ đến khi xong (gọi từ background thread, không phải FX thread).
+     * Chạy 1 file và chờ đến khi xong, kể cả ghi xong file kết quả (gọi từ background thread, không phải FX thread).
+     * @param ignoreCache true: không đọc cache, luôn gọi server cho từng sản phẩm (kết quả vẫn lưu đè cache)
      * @return null nếu chạy xong, ngược lại là thông báo lỗi
      */
-    String runFileBlocking(File file, ProductResultListener listener) throws InterruptedException;
+    String runFileBlocking(File file, boolean ignoreCache, ProductResultListener listener) throws InterruptedException;
 
     /** Dừng các task đang chạy (giống Stop của Run Local Product). */
     void stopExternalRun();

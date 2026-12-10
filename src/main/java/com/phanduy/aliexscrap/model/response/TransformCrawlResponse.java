@@ -45,8 +45,18 @@ public class TransformCrawlResponse extends CheckInfoResponse{
     public TransformCrawlResponse() {
     }
     
+    /** Dấu lỗi lưu vào cache khi lấy sản phẩm thất bại: chỉ có productId (xem isErrorMarker). */
     public TransformCrawlResponse(String productId) {
         this.productId = productId;
+    }
+
+    /**
+     * Bản ghi cache là dấu lỗi (new TransformCrawlResponse(productId)), không phải phản hồi của server.
+     * Phản hồi thành công luôn có id / listProducts (template mới) hoặc baseAmzProduct (template cũ),
+     * kể cả sản phẩm server trả listProducts rỗng, nên không dùng hasData() để nhận biết.
+     */
+    public boolean isErrorMarker() {
+        return baseAmzProduct == null && listProducts == null && id == null && product_name == null;
     }
 
     public ProductAmz getBaseAmzProduct() {

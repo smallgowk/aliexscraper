@@ -32,7 +32,7 @@
         <CheckBox fx:id="fourStarsCheckBox" text="★★★★ &amp; up"/>
     </HBox>
     <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-           text="★★★★ &amp; up: bỏ sản phẩm được đánh giá dưới 4 sao (sản phẩm chưa có đánh giá vẫn giữ, giống web), lọc ngay khi Search (không tốn thêm request). Choice: chỉ giữ hàng Choice, lọc ngay khi Search (không tốn thêm request). Thị trường SA: Rapid không cho biết hàng Choice lúc Search, nên tool kiểm tra từng sản phẩm khi Fetching search data (sản phẩm bị bỏ qua vẫn tốn request)."/>
+           text="★★★★ &amp; up: bỏ sản phẩm được đánh giá dưới 4 sao (sản phẩm chưa có đánh giá vẫn giữ, giống web), lọc ngay khi Search (không tốn thêm request). Choice: chỉ giữ hàng Choice, lọc ngay khi Search (không tốn thêm request), chỉ hỗ trợ thị trường US. Fetching search data không lọc lại."/>
     <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
            text="Tool tự chia từ khóa thành nhiều nhóm tìm kiếm nhỏ để lấy được nhiều sản phẩm nhất, và tự dừng khi hết số request trong ngày."/>
 
@@ -49,7 +49,7 @@
     </HBox>
     <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
     <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-           text="Search: lưu các file ID tìm được vào Output Folder\SearchResults. Fetching search data: lấy dữ liệu đầy đủ cho từng file trong SearchResults (giống Run Local Product, dùng Config file và Amazon template ở màn hình chính), lưu vào Output Folder\SearchProducts. Các thư mục này được tự tạo nếu chưa có. Sản phẩm đã lấy được lưu cache nên chạy lại không tốn thêm request."/>
+           text="Search: lưu các file ID tìm được vào Output Folder\SearchResults. Fetching search data: lấy dữ liệu đầy đủ cho từng file trong SearchResults (giống Run Local Product, dùng Config file và Amazon template ở màn hình chính), lưu vào Output Folder\SearchProducts; file search đã chạy xong được chuyển sang Output Folder\SearchResultFetched để lần sau không chạy lại. Các thư mục này được tự tạo nếu chưa có. Sản phẩm đã lấy được lưu cache nên chạy lại không tốn thêm request. Ignore Cache: khi Fetching, luôn gọi server cho từng sản phẩm (không dùng cache, tốn request), kết quả thành công được lưu đè vào cache; gọi lỗi thì giữ cache cũ."/>
 
     <Separator>
         <VBox.margin>
@@ -63,6 +63,7 @@
             <Button fx:id="resumeButton" text="Chạy tiếp" prefWidth="120" onAction="#onResume"
                     visible="false" managed="false"/>
             <Button fx:id="fetchDataButton" text="Fetching search data" prefWidth="160" onAction="#onFetchSearchData"/>
+            <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
         </HBox>
         <Label fx:id="progressLabel" style="-fx-font-weight: bold;" wrapText="true"/>
         <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue;"/>

@@ -97,6 +97,8 @@ public class SearchProductsController {
      * nên ghi riêng vào Output Folder\SearchResultAd để khách xử lý sau (Fetching search data không đọc thư mục này).
      */
     private static final String SEARCH_RESULT_AD_DIR = "SearchResultAd";
+    /** File search đã Fetching xong được chuyển từ SearchResults sang đây, để lần Fetching sau không chạy lại. */
+    private static final String SEARCH_RESULT_FETCHED_DIR = "SearchResultFetched";
 
     private static final String REGION_US = "US";
     private static final String REGION_SA = "SA";
@@ -106,6 +108,8 @@ public class SearchProductsController {
     // Bộ lọc giống web AliExpress: Delivery & service → Choice, Quality & trust → ★★★★ & up
     @FXML private CheckBox choiceCheckBox;
     @FXML private CheckBox fourStarsCheckBox;
+    /** Fetching search data: không đọc cache, luôn gọi server (vẫn lưu đè cache). Mặc định tắt, không ghi nhớ. */
+    @FXML private CheckBox ignoreCacheCheckBox;
     @FXML private TextField outputFolderField;
     @FXML private Button browseOutputButton;
     @FXML private Button startStopButton;
@@ -460,12 +464,13 @@ public class SearchProductsController {
             AlertUtil.showError("", error);
             return;
         }
+        final boolean ignoreCache = ignoreCacheCheckBox.isSelected();
         setFetchingUi(true);
         fetchStopRequested = false;
 
         Thread thread = new Thread(() -> {
             try {
-                runFetch(files, productFolder);
+                runFetch(files, productFolder, ignoreCache);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 log("Fetching search data bị ngắt.");
@@ -484,7 +489,7 @@ public class SearchProductsController {
     }
 
     /** Chạy trên background thread. */
-    private void runFetch(List<File> files, File productFolder) throws InterruptedException {
+    private void runFetch(List<File> files, File productFolder, boolean ignoreCache) throws InterruptedException {
         int[] fileTotals = new int[files.size()];
         int totalProducts = 0;
         for (int i = 0; i < files.size(); i++) {
@@ -492,11 +497,13 @@ public class SearchProductsController {
             totalProducts += fileTotals[i];
         }
         log("Fetching search data: " + files.size() + " file, " + totalProducts + " sản phẩm → "
-                + productFolder.getAbsolutePath());
+                + productFolder.getAbsolutePath()
+                + (ignoreCache ? " (Ignore Cache: gọi server cho mọi sản phẩm, lưu đè cache)" : ""));
 
         AtomicInteger success = new AtomicInteger();
         AtomicInteger failed = new AtomicInteger();
         final int total = totalProducts;
+        File fetchedFolder = new File(productFolder.getParentFile(), SEARCH_RESULT_FETCHED_DIR);
         int filesDone = 0;
         String endNote = null;
 
@@ -516,7 +523,7 @@ public class SearchProductsController {
             updateFetchProgress(fileIndex, files.size(), success.get(), failed.get(), total);
             log("File " + fileIndex + "/" + files.size() + ": " + file.getName() + " (" + fileTotals[i] + " sản phẩm)");
 
-            String result = localFileRunner.runFileBlocking(file, (productId, ok, error) -> {
+            String result = localFileRunner.runFileBlocking(file, ignoreCache, (productId, ok, error) -> {
                 if (ok) {
                     success.incrementAndGet();
                     fileSuccess.incrementAndGet();
@@ -533,6 +540,11 @@ public class SearchProductsController {
                 filesDone++;
                 log("  → xong: thành công " + fileSuccess.get() + "/" + fileTotals[i]
                         + (fileFailed.get() > 0 ? ", lỗi " + fileFailed.get() : ""));
+                if (fileSuccess.get() > 0) {
+                    moveToFetched(file, fetchedFolder);
+                } else {
+                    log("  → giữ file trong " + SEARCH_RESULTS_DIR + " (chưa lấy được sản phẩm nào, lần sau sẽ chạy lại)");
+                }
             } else {
                 log("  → " + result + " (thành công " + fileSuccess.get() + "/" + fileTotals[i] + ")");
                 if (fetchStopRequested || "đã dừng".equals(result)) {
@@ -545,6 +557,19 @@ public class SearchProductsController {
         log((endNote == null ? "Hoàn tất" : endNote) + " Fetching search data: " + filesDone + "/" + files.size()
                 + " file, thành công " + success.get() + "/" + total + " sản phẩm"
                 + (failed.get() > 0 ? ", lỗi " + failed.get() : ""));
+    }
+
+    /** Chuyển file search đã Fetching xong sang SearchResultFetched (cùng thư mục Output). */
+    private void moveToFetched(File file, File fetchedFolder) {
+        try {
+            java.nio.file.Files.createDirectories(fetchedFolder.toPath());
+            java.nio.file.Files.move(file.toPath(), new File(fetchedFolder, file.getName()).toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            log("  → đã chuyển " + file.getName() + " sang " + SEARCH_RESULT_FETCHED_DIR);
+        } catch (IOException e) {
+            log("  → không chuyển được " + file.getName() + " sang " + SEARCH_RESULT_FETCHED_DIR + ": " + e
+                    + " (file đang mở trong Excel?). Lần Fetching sau sẽ chạy lại file này.");
+        }
     }
 
     private void updateFetchProgress(int fileIndex, int fileCount, int success, int failed, int total) {
@@ -563,6 +588,7 @@ public class SearchProductsController {
         regionCombo.setDisable(isFetching);
         choiceCheckBox.setDisable(isFetching);
         fourStarsCheckBox.setDisable(isFetching);
+        ignoreCacheCheckBox.setDisable(isFetching);
         outputFolderField.setDisable(isFetching);
         browseOutputButton.setDisable(isFetching);
     }

@@ -54,6 +54,12 @@ public class CacheSvs {
 //        return null;
 //    }
     
+    /** Đã có file cache cho sản phẩm này (thành công hoặc dấu lỗi). */
+    public boolean hasProductCache(String id, String storeSign) {
+        return new File(Configs.CACHE_PATH + Configs.PRODUCT_CACHE_DIR_V2 + Configs.pathChar + storeSign
+                + Configs.pathChar + id + ".txt").exists();
+    }
+
     public TransformCrawlResponse getProductResFromCache(String id, String storeSign) {
         String filePath = Configs.CACHE_PATH + Configs.PRODUCT_CACHE_DIR_V2 + Configs.pathChar + storeSign + Configs.pathChar + id + ".txt";
         String cacheData = null;

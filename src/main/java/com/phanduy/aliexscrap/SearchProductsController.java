@@ -92,6 +92,11 @@ public class SearchProductsController {
     // Thư mục con trong Output Folder: kết quả Search và file sản phẩm của Fetching search data
     private static final String SEARCH_RESULTS_DIR = "SearchResults";
     private static final String SEARCH_PRODUCTS_DIR = "SearchProducts";
+    /**
+     * Sản phẩm quảng cáo (search type "ad"): title có thêm từ khóa ở đầu và ảnh có thể không phải ảnh chính,
+     * nên ghi riêng vào Output Folder\SearchResultAd để khách xử lý sau (Fetching search data không đọc thư mục này).
+     */
+    private static final String SEARCH_RESULT_AD_DIR = "SearchResultAd";
 
     private static final String REGION_US = "US";
     private static final String REGION_SA = "SA";
@@ -139,7 +144,7 @@ public class SearchProductsController {
      * Phiên crawl hiện tại: giữ lại sau khi job PAUSED để Resume tiếp tục ghi file nối tiếp
      * (cùng tiền tố tên file, đánh số page tiếp theo, không ghi trùng id đã lưu).
      */
-    private static class CrawlSession {
+    static class CrawlSession {
         String jobId;
         String keyword;
         File folder;
@@ -154,6 +159,13 @@ public class SearchProductsController {
         final List<String[]> buffer = new ArrayList<>();
         int filePage = 0;
         int totalSaved = 0;
+        // Sản phẩm quảng cáo: thư mục SearchResultAd. Giữ trong bộ nhớ, ghi file khi job dừng (Done / Pause / Stop),
+        // để sản phẩm nào sau đó xuất hiện ở kết quả thường (title / ảnh đúng) thì chỉ nằm ở file thường.
+        File adFolder;
+        final Set<String> seenAdIds = new HashSet<>();
+        final List<String[]> adBuffer = new ArrayList<>();
+        int adFilePage = 0;
+        int adSaved = 0;
         int filesWritten = 0;   // số file search đã ghi thành công
         int itemCount = 0;      // số sản phẩm job đã tìm được
     }
@@ -341,6 +353,7 @@ public class SearchProductsController {
         s.fourStarsUp = fourStarsUp;
         s.keyword = keyword;
         s.folder = folder;
+        s.adFolder = new File(outputFolder, SEARCH_RESULT_AD_DIR);
         s.filePrefix = sanitizeFileName(keyword) + "_" + new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
 
         // "SA" = thị trường Ả Rập: region SA, locale ar_MA (giống Configs.regionMap)
@@ -640,7 +653,7 @@ public class SearchProductsController {
                 }
 
                 // Có sản phẩm mới thì tải về ngay (đủ 60 id là ghi file)
-                if (STATUS_RUNNING.equals(status) && !stopRequested && itemCount > s.seenIds.size()) {
+                if (STATUS_RUNNING.equals(status) && !stopRequested && itemCount > itemsRead(s)) {
                     fetchNewItems(s);
                 }
                 if (!STATUS_RUNNING.equals(status)) break;
@@ -658,7 +671,9 @@ public class SearchProductsController {
         flushRemainder(s);
         s.lastStatus = status;
 
-        String summary = "đã lưu " + s.totalSaved + " id, " + s.filePage + " file";
+        String summary = "đã lưu " + s.totalSaved + " id, " + s.filePage + " file"
+                + (s.adSaved > 0 ? "; " + s.adSaved + " sản phẩm quảng cáo, " + s.adFilePage + " file trong "
+                    + SEARCH_RESULT_AD_DIR : "");
         if (STATUS_DONE.equals(status)) {
             log("Hoàn tất: " + summary + ". Đã lấy hết sản phẩm có thể tìm được cho từ khóa này.");
         } else if (STATUS_PAUSED.equals(status)) {
@@ -684,13 +699,11 @@ public class SearchProductsController {
         for (JsonElement item : items) {
             if (!item.isJsonObject()) continue;
             JsonObject obj = item.getAsJsonObject();
-            String id = str(obj, "itemId");
-            if (id != null) {
-                id = id.trim();
-                if (!id.isEmpty() && s.seenIds.add(id)) {
-                    s.buffer.add(new String[]{id, nullToEmpty(str(obj, "title")), normalizeImageUrl(str(obj, "image")),
-                            deliveryOf(obj), qualityOf(obj)});
-                }
+            String rawId = str(obj, "itemId");
+            if (rawId != null) {
+                final String id = rawId.trim();
+                if (id.isEmpty()) continue;
+                acceptItem(s, id, obj);
             }
         }
         writeFullChunks(s);
@@ -698,11 +711,27 @@ public class SearchProductsController {
     }
 
     /**
+     * Đưa 1 item server trả về vào đúng chỗ: kết quả thường vào buffer (file SearchResults), quảng cáo vào
+     * adBuffer (file SearchResultAd). Bỏ trùng theo id. Quảng cáo của sản phẩm đã có kết quả thường thì bỏ;
+     * sản phẩm gặp ở dạng quảng cáo trước rồi mới có kết quả thường thì chuyển sang file thường.
+     */
+    static void acceptItem(CrawlSession s, String id, JsonObject obj) {
+        String[] row = new String[]{id, nullToEmpty(str(obj, "title")), normalizeImageUrl(str(obj, "image")),
+                deliveryOf(obj), qualityOf(obj)};
+        if (isAd(obj)) {
+            if (!s.seenIds.contains(id) && s.seenAdIds.add(id)) s.adBuffer.add(row);
+        } else if (s.seenIds.add(id)) {
+            s.buffer.add(row);
+            if (s.seenAdIds.contains(id)) s.adBuffer.removeIf(r -> r[0].equals(id));
+        }
+    }
+
+    /**
      * Đọc các item mới trong lúc job chạy: bắt đầu từ trang chứa vị trí (số id đã có − ITEMS_TAIL_MARGIN)
      * đến trang cuối. Đọc lại phần đuôi để không sót item bị chèn lệch thứ tự; trùng thì bỏ qua theo itemId.
      */
     private void fetchNewItems(CrawlSession s) {
-        int page = Math.max(0, s.seenIds.size() - ITEMS_TAIL_MARGIN) / ITEMS_PAGE_SIZE;
+        int page = Math.max(0, itemsRead(s) - ITEMS_TAIL_MARGIN) / ITEMS_PAGE_SIZE;
         while (!stopRequested) {
             int totalPages = fetchItemsPage(s, page, ITEMS_PAGE_SIZE);
             if (totalPages < 0) break;
@@ -711,15 +740,33 @@ public class SearchProductsController {
         }
     }
 
+    /**
+     * Số item server đã trả mà client đã đọc: mỗi item server là kết quả thường (seenIds) hoặc quảng cáo
+     * lần đầu gặp (seenAdIds); server không lưu quảng cáo của sản phẩm đã có kết quả thường.
+     */
+    static int itemsRead(CrawlSession s) {
+        return s.seenIds.size() + s.seenAdIds.size();
+    }
+
+    /** Item là sản phẩm quảng cáo (server đánh dấu "ad": true). */
+    private static boolean isAd(JsonObject item) {
+        JsonElement ad = item.get("ad");
+        try {
+            return ad != null && ad.isJsonPrimitive() && ad.getAsBoolean();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private void sweepAllItems(CrawlSession s) {
-        int before = s.seenIds.size();
+        int before = itemsRead(s);
         int page = 0;
         int totalPages;
         do {
             totalPages = fetchItemsPage(s, page, SWEEP_PAGE_SIZE);
             page++;
         } while (totalPages >= 0 && page < totalPages);
-        int added = s.seenIds.size() - before;
+        int added = itemsRead(s) - before;
         if (added > 0) {
             log("Kiểm tra lại toàn bộ kết quả: thêm " + added + " id còn sót");
         }
@@ -740,11 +787,46 @@ public class SearchProductsController {
             s.buffer.clear();
             saveChunk(s, chunk, " (file cuối)");
         }
+        flushAds(s);
+    }
+
+    /**
+     * Ghi sản phẩm quảng cáo đang giữ ra Output Folder\SearchResultAd (60 id mỗi file, cùng định dạng file
+     * SearchResults), khi job dừng. Bỏ sản phẩm đã có ở kết quả thường.
+     */
+    private void flushAds(CrawlSession s) {
+        s.adBuffer.removeIf(r -> s.seenIds.contains(r[0]));
+        if (s.adBuffer.isEmpty()) return;
+        if (!s.adFolder.isDirectory() && !s.adFolder.mkdirs()) {
+            log("Không tạo được thư mục " + s.adFolder.getAbsolutePath() + ": chưa ghi " + s.adBuffer.size()
+                    + " sản phẩm quảng cáo (sẽ thử lại khi job dừng lần sau)");
+            return;
+        }
+        while (!s.adBuffer.isEmpty()) {
+            List<String[]> chunk = new ArrayList<>(s.adBuffer.subList(0, Math.min(IDS_PER_FILE, s.adBuffer.size())));
+            s.adFilePage++;
+            String prefix = s.filePrefix + "_ad";
+            try {
+                s.adSaved += writeIdsFile(s.adFolder, prefix, s.adFilePage, chunk, s.region, s.locale,
+                        s.choiceOnly, s.fourStarsUp);
+                s.adBuffer.subList(0, chunk.size()).clear();
+                log("Quảng cáo page " + s.adFilePage + ": đã lưu " + chunk.size() + " id → " + SEARCH_RESULT_AD_DIR
+                        + "\\" + prefix + "_page" + s.adFilePage + ".xlsx (tổng " + s.adSaved + ")");
+            } catch (IOException e) {
+                s.adFilePage--;
+                log("Lỗi ghi file quảng cáo: " + e.getMessage() + " (sẽ thử lại khi job dừng lần sau)");
+                return;
+            }
+        }
+        updateSearchProgress(s);
     }
 
     /** Dòng trạng thái của Search: chỉ số sản phẩm đã tìm được và số file đã ghi (chi tiết xem log). */
     private void updateSearchProgress(CrawlSession s) {
-        String text = "Đã tìm được: " + s.itemCount + " sản phẩm | Đã ghi: " + s.filesWritten + " file";
+        String text = "Đã tìm được: " + s.itemCount + " sản phẩm | Đã ghi: " + s.filesWritten + " file"
+                + (s.adSaved > 0 || !s.adBuffer.isEmpty()
+                    ? " | Quảng cáo: " + (s.adSaved + s.adBuffer.size()) + " (ghi vào " + SEARCH_RESULT_AD_DIR + " khi dừng)"
+                    : "");
         Platform.runLater(() -> progressLabel.setText(text));
     }
 

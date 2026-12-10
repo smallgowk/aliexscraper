@@ -19,6 +19,11 @@ import java.util.regex.Pattern;
  * @author PhanDuy
  */
 public class AliexStoreInfo extends BaseStoreInfo{
+    /**
+     * Fetching search data: tên file kết quả (không có đuôi .xlsx), ghi thẳng vào thư mục output
+     * (không tạo thư mục con theo signature). null = luồng cũ.
+     */
+    public transient String outputFileName;
     public String main_key;
     public String tip;
     public String reasons;

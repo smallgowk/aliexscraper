@@ -80,7 +80,6 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
     private static String describeError(Exception e) {
         String message = e.getMessage();
-        if (message != null && message.contains("NOT_CHOICE")) return "không phải hàng Choice (đã bỏ qua theo bộ lọc Choice)";
         return StringUtils.isEmpty(message) ? e.getClass().getSimpleName() : message;
     }
 
@@ -92,11 +91,11 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         this.localProductInfos = infos != null ? infos : java.util.Collections.emptyMap();
     }
 
-    // Fetching search data với bộ lọc Choice (sheet Config của file search): chỉ nhận hàng Choice
-    private boolean choiceOnly;
+    // Fetching search data: tên file kết quả (ghi thẳng vào thư mục SearchProducts), null = luồng cũ
+    private String outputFileName;
 
-    public void setChoiceOnly(boolean choiceOnly) {
-        this.choiceOnly = choiceOnly;
+    public void setOutputFileName(String outputFileName) {
+        this.outputFileName = outputFileName;
     }
 
     public void setLocalRunInfo(String region, String locale, String cacheName) {
@@ -113,9 +112,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
     private String getKeyCache(AliexStoreInfo aliexStoreInfo) {
         if (isLocalRun && !StringUtils.isEmpty(localCacheName)) {
             String date = new java.text.SimpleDateFormat("ddMMyyyy").format(new java.util.Date());
-            // Lọc Choice dùng cache riêng: sản phẩm bị loại vì không phải Choice không làm hỏng lần chạy không lọc
-            return localCacheName + "_" + date + "_" + toolParams.hashCode() + "_" + localRegion + "_" + localLocale
-                    + (choiceOnly ? "_choice" : "");
+            return localCacheName + "_" + date + "_" + toolParams.hashCode() + "_" + localRegion + "_" + localLocale;
         }
         String key = aliexStoreInfo.getKeyCache(toolParams);
         return isLocalRun ? key + "_" + localRegion + "_" + localLocale : key;
@@ -234,6 +231,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 
             AliexStoreInfo aliexStoreInfo = TransformStoreInput.getInstance().transformRawData(baseStoreOrderInfo);
             aliexStoreInfo.setStoreSign(signature);
+            aliexStoreInfo.outputFileName = outputFileName;
             String computerSerial = ComputerIdentifier.getDiskSerialNumber().replaceAll(" ", "-");
 
             if (!StringUtils.isEmpty(linkSheetId)) {
@@ -354,7 +352,6 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         com.phanduy.aliexscrap.model.LocalProductInfo info = localProductInfos.get(req.id);
         if (info != null && info.canUseV3()) {
             TransformRapidDataV3Req v3Req = new TransformRapidDataV3Req(req, info.title, info.images);
-            v3Req.choiceOnly = choiceOnly;
             return newTemplate
                     ? ApiCall.getInstance().getNewTemplateProductV3(v3Req)
                     : ApiCall.getInstance().getOldTemplateProductV3(v3Req);

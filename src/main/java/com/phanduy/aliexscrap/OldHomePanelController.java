@@ -1030,8 +1030,7 @@ public class OldHomePanelController {
             java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos =
                     ExcelReader.readLocalProductInfos(productIdsFilePath);
             System.out.println("Run Local Product: " + localProductInfos.size() + " products have id + title + images (getProduct/v3)");
-            System.out.println("Run Local Product region=" + localConfig[0] + " locale=" + localConfig[1] + " googleSheetId=" + localConfig[2]
-                    + " choiceOnly=" + localConfig[3]);
+            System.out.println("Run Local Product region=" + localConfig[0] + " locale=" + localConfig[1] + " googleSheetId=" + localConfig[2]);
 
             // Signature riêng cho mỗi lần chạy: <tên file>_<yyyyMMddHHmmss>
             String runSignature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
@@ -1052,8 +1051,7 @@ public class OldHomePanelController {
             int submitted = 0;
             for (ProductPage productPage : pages) {
                 // linkSheetId = GoogleSheetID để gọi ggsheet/updateCrawlSignature (kèm thông tin store)
-                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName, productResultListener, localProductInfos,
-                        "true".equals(localConfig[3]))) {
+                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName, productResultListener, localProductInfos, null)) {
                     submitted++;
                 }
             }
@@ -1524,7 +1522,8 @@ public class OldHomePanelController {
                 for (ProductPage productPage : pages) {
                     if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(),
                             false, true, done::release, localConfig[0], localConfig[1], localCacheName,
-                            listener, localProductInfos, "true".equals(localConfig[3]))) {
+                            listener, localProductInfos,
+                            pages.size() == 1 ? fileName : fileName + "_page" + productPage.getPageNumber())) {
                         submitted++;
                     }
                 }
@@ -1617,13 +1616,13 @@ public class OldHomePanelController {
     /** Chạy theo trang extension gửi về (socket) hoặc trang trong cache; productInfos có title + ảnh thì gọi v3. */
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote,
                                Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> productInfos) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, productInfos, false);
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, productInfos, null);
     }
 
     /**
      * @return true nếu task đã được đưa vào executor
      */
-    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener, java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos, boolean localChoiceOnly) {
+    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener, java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos, String outputFileName) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1692,8 +1691,8 @@ public class OldHomePanelController {
             // Run Local Product (file ID) và extension (socket / cache) đều có thể có title + ảnh: đủ thì gọi v3
             crawlThread.setLocalProductInfos(localProductInfos);
             if (isLocalRun) {
-                crawlThread.setChoiceOnly(localChoiceOnly);
                 crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
+                crawlThread.setOutputFileName(outputFileName);
                 crawlThread.setProductResultListener(productResultListener);
             }
             CrawlExecutor.executeThread(crawlThread, onDone);

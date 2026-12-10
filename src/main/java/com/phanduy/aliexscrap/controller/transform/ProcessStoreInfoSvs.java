@@ -569,7 +569,9 @@ public class ProcessStoreInfoSvs {
             }
         }
 
-        String fileName = genExcelFileNameWithPage(aliexStoreInfo, page);
+        String fileName = aliexStoreInfo.outputFileName != null
+                ? genFlatExcelFileName(aliexStoreInfo.outputFileName)
+                : genExcelFileNameWithPage(aliexStoreInfo, page);
         try {
             ExcelUtils.saveListProductsToExcelNew(listResults, fileName, Configs.excelSampleFilePath, aliexStoreInfo, false, includeStoreInfo);
         } catch (EncryptedDocumentException | InvalidFormatException | IOException ex) {
@@ -583,6 +585,15 @@ public class ProcessStoreInfoSvs {
 
     public static String genKey(String diskSerialNumber, String storeSign, int page) {
         return diskSerialNumber + storeSign + "page" + page;
+    }
+
+    /** Fetching search data: <thư mục output>\<name>.xlsx, không tạo thư mục con. */
+    static String genFlatExcelFileName(String name) {
+        File folder = new File(Configs.PRODUCT_DATA_PATH);
+        if (!folder.exists()) {
+            folder.mkdirs();
+        }
+        return new File(folder, name + ".xlsx").getPath();
     }
 
     public String genExcelFileNameWithPage(AliexStoreInfo aliexStoreInfo, int pageIndex, int indexPart) {

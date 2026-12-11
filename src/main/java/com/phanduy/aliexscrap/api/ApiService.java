@@ -60,6 +60,9 @@ public interface ApiService {
     @POST("pltool/rapid/search/crawl/cancel")
     Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlCancel(@Body RapidSearchCrawlReq request);
 
+    @POST("pltool/rapid/search/crawl/find")
+    Call<ApiResponse<com.google.gson.JsonElement>> rapidCrawlFind(@Body RapidSearchCrawlReq request);
+
     @POST("pltool/rapid/getProduct/v2/search")
     Call<ApiResponse<GetPageRapidData>> searchRapidData(@Body SearchRapidReq request);
 

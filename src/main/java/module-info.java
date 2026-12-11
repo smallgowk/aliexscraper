@@ -56,4 +56,6 @@ module com.phanduy.aliexscrap.aliexscrapper {
     exports com.phanduy.aliexscrap.controller;
     opens com.phanduy.aliexscrap.model.request to com.google.gson, retrofit2;
     opens com.phanduy.aliexscrap.model.response to com.google.gson, retrofit2;
+    // Bản lưu lượt Search Products (JSON)
+    opens com.phanduy.aliexscrap.search to com.google.gson;
 }

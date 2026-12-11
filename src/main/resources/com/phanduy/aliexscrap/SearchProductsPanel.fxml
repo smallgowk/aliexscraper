@@ -65,6 +65,8 @@
             <Button fx:id="fetchDataButton" text="Fetching search data" prefWidth="160" onAction="#onFetchSearchData"/>
             <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
         </HBox>
+        <CheckBox fx:id="autoResumeCheckBox"
+                  text="Tự chạy tiếp lượt tìm đang dừng khi sang ngày mới có quota (kể cả khi tắt app rồi mở lại)"/>
         <Label fx:id="progressLabel" style="-fx-font-weight: bold;" wrapText="true"/>
         <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue;"/>
         <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false"/>

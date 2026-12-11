@@ -46,6 +46,19 @@ public class RapidSearchCrawlReq {
         return req;
     }
 
+    /** Tìm lượt tìm đang dừng / đang chạy của tài khoản cho cùng từ khóa, thị trường và bộ lọc. */
+    public static RapidSearchCrawlReq find(String diskSerialNumber, String module, String query, String region,
+                                           boolean fourStarsUp, boolean choiceOnly) {
+        RapidSearchCrawlReq req = new RapidSearchCrawlReq();
+        req.diskSerialNumber = diskSerialNumber;
+        req.module = module;
+        req.query = query;
+        req.region = region;
+        req.fourStarsUp = fourStarsUp;
+        req.choiceOnly = choiceOnly;
+        return req;
+    }
+
     public static RapidSearchCrawlReq job(String jobId) {
         RapidSearchCrawlReq req = new RapidSearchCrawlReq();
         req.jobId = jobId;

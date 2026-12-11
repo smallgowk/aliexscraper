@@ -70,6 +70,25 @@
         <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false"/>
     </VBox>
 
+    <!-- Rewrite description (Claude Code của khách): tạm ẩn, khách chưa dùng.
+         Bật lại: bỏ visible/managed="false" và đặt SearchProductsController.REWRITE_FEATURE_ENABLED = true. -->
+    <VBox fx:id="rewriteSection" spacing="10" visible="false" managed="false">
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Rewrite description" style="-fx-font-weight: bold;"/>
+            <Separator HBox.hgrow="ALWAYS"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <CheckBox fx:id="autoRewriteCheckBox" text="Tự viết lại description (Claude Code)" onAction="#onToggleAutoRewrite"/>
+            <Button text="Sửa prompt..." onAction="#onEditRewritePrompt"/>
+            <Button text="Mở thư mục chờ" onAction="#onOpenRewriteFolder"/>
+            <Label text="Model:"/>
+            <ComboBox fx:id="rewriteModelCombo" editable="true" prefWidth="150"/>
+        </HBox>
+        <Label fx:id="rewriteStatusLabel" wrapText="true"/>
+        <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
+               text="Thả file sản phẩm (.xlsx) vào Output Folder\RewriteDescription: tool tạo description mới cho từng sản phẩm từ thông tin sản phẩm (tên, danh mục, các biến thể...) bằng Claude Code trên máy (tài khoản Claude đã đăng nhập), ghi vào cột Product Description của mọi dòng biến thể, rồi chuyển file sang Output Folder\RewriteDescriptionDone. Cần cài Claude Code và đăng nhập trước. Mỗi sản phẩm (dù nhiều biến thể) là 1 lần gọi Claude, tính vào lượt dùng của tài khoản."/>
+    </VBox>
+
     <!-- Log -->
     <HBox spacing="10" alignment="CENTER_LEFT">
         <Label text="Log" style="-fx-font-weight: bold;"/>

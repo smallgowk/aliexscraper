@@ -76,6 +76,10 @@ public interface ApiService {
     @POST("pltool/rapid/getProduct/v3")
     Call<ApiResponse<TransformCrawlResponse>> getOldTemplateProductV3(@Body TransformRapidDataV3Req request);
 
+    /** Tra trước title + ảnh Affiliate cho tối đa 100 id (server gom 20 id mỗi lần gọi AliExpress). */
+    @POST("pltool/affiliate/prefetch")
+    Call<ApiResponse<AffiliatePrefetchRes>> affiliatePrefetch(@Body AffiliatePrefetchReq request);
+
     @POST("clientinfo/checkserial/new")
     Call<ApiResponse<CheckInfoResponse>> checkSerialInfo(@Body CheckInfoReq request);
 

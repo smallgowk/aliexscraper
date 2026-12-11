@@ -118,6 +118,29 @@ public class ApiCall {
         return executeProductCall(apiServiceNoLog.getNewTemplateProductV3(request));
     }
 
+    /**
+     * Tra trước title + ảnh Affiliate cho một trang sản phẩm. Trả về các id có trong chương trình
+     * affiliate (gọi getProduct/v3 được kể cả khi không có title). Lỗi (server cũ, mất mạng...): trả tập rỗng,
+     * các sản phẩm đi theo luồng cũ.
+     */
+    public java.util.Set<String> affiliatePrefetch(AffiliatePrefetchReq request) {
+        java.util.Set<String> found = new java.util.HashSet<>();
+        try {
+            Response<ApiResponse<AffiliatePrefetchRes>> response = apiServiceNoLog.affiliatePrefetch(request).execute();
+            ApiResponse<AffiliatePrefetchRes> body = response.body();
+            if (response.isSuccessful() && body != null && body.getData() != null && body.getData().found != null) {
+                found.addAll(body.getData().found);
+                System.out.println("affiliate prefetch: " + request.ids.size() + " id, có " + found.size()
+                        + ", không có " + body.getData().notFound.size() + ", " + body.getData().tookMs + " ms");
+            } else {
+                System.out.println("affiliate prefetch failed: HTTP " + response.code());
+            }
+        } catch (Exception e) {
+            System.out.println("affiliate prefetch failed: " + e.getMessage());
+        }
+        return found;
+    }
+
     public TransformCrawlResponse getOldTemplateProductV3(TransformRapidDataV3Req request) throws Exception {
         return executeProductCall(apiServiceNoLog.getOldTemplateProductV3(request));
     }

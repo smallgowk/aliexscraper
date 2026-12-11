@@ -14,6 +14,12 @@ import com.phanduy.aliexscrap.utils.AlertUtil;
 import com.phanduy.aliexscrap.utils.ComputerIdentifier;
 import com.phanduy.aliexscrap.utils.FileOpener;
 import com.phanduy.aliexscrap.utils.StringUtils;
+import com.phanduy.aliexscrap.rewrite.ClaudeCodeRewriter;
+import com.phanduy.aliexscrap.rewrite.DescriptionFileProcessor;
+import javafx.event.ActionEvent;
+import javafx.scene.control.ButtonBar;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.Dialog;
 import javafx.animation.Animation;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
@@ -52,6 +58,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
 import java.util.function.Supplier;
 import java.util.prefs.Preferences;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Màn hình Search Products: lấy nhiều sản phẩm nhất có thể theo từ khóa bằng API Crawl chạy nền
@@ -110,6 +122,26 @@ public class SearchProductsController {
     @FXML private CheckBox fourStarsCheckBox;
     /** Fetching search data: không đọc cache, luôn gọi server (vẫn lưu đè cache). Mặc định tắt, không ghi nhớ. */
     @FXML private CheckBox ignoreCacheCheckBox;
+    /** Rewrite description: thư mục chờ (khách thả file vào) và thư mục file đã viết lại xong, trong Output Folder. */
+    private static final String REWRITE_INBOX_DIR = "RewriteDescription";
+    /** Tạm ẩn Rewrite description (khách chưa dùng): không hiện mục này, không tự bật lại khi mở tool. */
+    static final boolean REWRITE_FEATURE_ENABLED = false;
+    private static final String REWRITE_DONE_DIR = "RewriteDescriptionDone";
+    private static final long REWRITE_SCAN_SECONDS = 5;
+    /** File sửa gần đây hơn mức này coi như đang được chép vào, để lần quét sau. */
+    private static final long REWRITE_FILE_SETTLE_MS = 3000;
+    /** Số sản phẩm gọi Claude Code cùng lúc. */
+    private static final int REWRITE_PARALLELISM = 3;
+    @FXML private CheckBox autoRewriteCheckBox;
+    @FXML private Label rewriteStatusLabel;
+    /** Model Claude dùng để viết lại; "Mặc định" = model mặc định của tài khoản Claude trên máy. */
+    @FXML private ComboBox<String> rewriteModelCombo;
+    private static final String REWRITE_MODEL_DEFAULT = "Mặc định";
+    private ScheduledExecutorService rewriteWatcher;
+    private volatile boolean rewriteStopRequested;
+    private volatile String rewriteOutputFolder = "";
+    /** File lỗi đọc / ghi → lastModified lúc lỗi: bỏ qua đến khi file thay đổi. */
+    private final Map<String, Long> rewriteSkipped = new ConcurrentHashMap<>();
     @FXML private TextField outputFolderField;
     @FXML private Button browseOutputButton;
     @FXML private Button startStopButton;
@@ -212,6 +244,20 @@ public class SearchProductsController {
                 e -> refreshSearchResultsCount()));
         resultsCountTimeline.setCycleCount(Animation.INDEFINITE);
         resultsCountTimeline.play();
+
+        rewriteStatusLabel.setText("");
+        rewriteModelCombo.getItems().add(REWRITE_MODEL_DEFAULT);
+        rewriteModelCombo.getItems().addAll(ClaudeCodeRewriter.MODEL_ALIASES);
+        String savedModel = prefs.get("rewriteModel", "");
+        rewriteModelCombo.setValue(savedModel.isEmpty() ? REWRITE_MODEL_DEFAULT : savedModel);
+        rewriteModelCombo.valueProperty().addListener((obs, o, n) -> onRewriteModelChanged(o, n));
+        rewriteOutputFolder = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
+        outputFolderField.textProperty().addListener((obs, o, n) -> rewriteOutputFolder = n == null ? "" : n.trim());
+        // Mở tool lên tự bật lại nếu lần trước đang bật
+        if (REWRITE_FEATURE_ENABLED && prefs.getBoolean("rewriteAuto", false)) {
+            autoRewriteCheckBox.setSelected(true);
+            startRewriteWatcher();
+        }
     }
 
     /** File kết quả search (.xlsx, bỏ file khoá tạm ~$ của Excel) trong Output Folder\SearchResults. */
@@ -252,6 +298,7 @@ public class SearchProductsController {
         socketManager.unregisterCallback(socketCallback);
         RemainRequestHub.getInstance().removeListener(remainListener);
         if (resultsCountTimeline != null) resultsCountTimeline.stop();
+        stopRewriteWatcher();
     }
 
     private boolean isSocketConnected() {
@@ -1076,6 +1123,212 @@ public class SearchProductsController {
     private static String sanitizeFileName(String name) {
         String cleaned = name.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
         return cleaned.isEmpty() ? "search" : cleaned;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Rewrite description: theo dõi Output Folder\RewriteDescription, viết lại description bằng Claude Code
+    // của khách, xong thì chuyển file sang Output Folder\RewriteDescriptionDone.
+
+    @FXML
+    private void onToggleAutoRewrite() {
+        boolean on = autoRewriteCheckBox.isSelected();
+        prefs.putBoolean("rewriteAuto", on);
+        if (on) {
+            startRewriteWatcher();
+        } else {
+            stopRewriteWatcher();
+            log("Rewrite description: tắt");
+        }
+    }
+
+    private void startRewriteWatcher() {
+        if (rewriteWatcher != null) return;
+        rewriteStopRequested = false;
+        rewriteSkipped.clear();
+        setRewriteStatus("Đang kiểm tra Claude Code...");
+        ScheduledExecutorService watcher = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "rewrite-description");
+            t.setDaemon(true);
+            return t;
+        });
+        rewriteWatcher = watcher;
+        watcher.execute(() -> {
+            String version;
+            try {
+                version = ClaudeCodeRewriter.installedVersion();
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (version == null) {
+                log("Rewrite description: không tìm thấy Claude Code trên máy (lệnh claude). "
+                        + "Hãy cài Claude Code, đăng nhập tài khoản Claude, rồi bật lại.");
+                disableAutoRewrite("Chưa cài Claude Code");
+                return;
+            }
+            log("Rewrite description: bật (" + version + "), theo dõi thư mục " + REWRITE_INBOX_DIR);
+            setRewriteStatus("Đang theo dõi " + REWRITE_INBOX_DIR + " (" + version + ")");
+            try {
+                watcher.scheduleWithFixedDelay(this::scanRewriteInbox, 0, REWRITE_SCAN_SECONDS, TimeUnit.SECONDS);
+            } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                // đã tắt trong lúc kiểm tra
+            }
+        });
+    }
+
+    private void stopRewriteWatcher() {
+        rewriteStopRequested = true;
+        ScheduledExecutorService watcher = rewriteWatcher;
+        rewriteWatcher = null;
+        if (watcher != null) watcher.shutdownNow(); // ngắt cả lần gọi Claude đang chạy (file vẫn ở thư mục chờ)
+        setRewriteStatus("");
+    }
+
+    /** Tắt hẳn (bỏ tick) khi Claude Code không dùng được, để không gọi lỗi liên tục. */
+    private void disableAutoRewrite(String status) {
+        Platform.runLater(() -> {
+            autoRewriteCheckBox.setSelected(false);
+            prefs.putBoolean("rewriteAuto", false);
+            stopRewriteWatcher();
+            setRewriteStatus(status);
+        });
+    }
+
+    /** Chạy trên thread theo dõi: xử lý lần lượt các file .xlsx trong thư mục chờ. */
+    private void scanRewriteInbox() {
+        try {
+            String output = rewriteOutputFolder;
+            if (output.isEmpty() || rewriteStopRequested) return;
+            File inbox = new File(output, REWRITE_INBOX_DIR);
+            File done = new File(output, REWRITE_DONE_DIR);
+            if (!inbox.isDirectory() && !inbox.mkdirs()) return;
+            File[] files = inbox.listFiles(f -> f.isFile()
+                    && f.getName().toLowerCase().endsWith(".xlsx")
+                    && !f.getName().startsWith("~$"));
+            if (files == null || files.length == 0) return;
+            Arrays.sort(files, Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
+
+            DescriptionFileProcessor processor = null;
+            for (File file : files) {
+                if (rewriteStopRequested) return;
+                // File vừa được chép vào (chưa chép xong) hoặc đã lỗi đọc / ghi mà chưa thay đổi: để lần sau
+                if (System.currentTimeMillis() - file.lastModified() < REWRITE_FILE_SETTLE_MS) continue;
+                Long skippedAt = rewriteSkipped.get(file.getAbsolutePath());
+                if (skippedAt != null && skippedAt == file.lastModified()) continue;
+
+                String model = prefs.get("rewriteModel", "");
+                if (processor == null) {
+                    processor = new DescriptionFileProcessor(
+                            new ClaudeCodeRewriter(prefs.get("rewritePrompt", ""), model),
+                            REWRITE_PARALLELISM);
+                }
+                setRewriteStatus("Đang viết lại: " + file.getName());
+                log("Rewrite description: " + file.getName()
+                        + " (model: " + (model.isEmpty() ? "mặc định của tài khoản" : model) + ")");
+                long modified = file.lastModified();
+                DescriptionFileProcessor.Outcome o = processor.process(file, done, this::log, () -> rewriteStopRequested);
+                switch (o.status) {
+                    case DONE:
+                        log("  → xong: tạo description cho " + o.rewritten + " sản phẩm"
+                                + (o.failed > 0 ? ", lỗi " + o.failed + " sản phẩm (giữ description cũ)" : "")
+                                + " → " + REWRITE_DONE_DIR);
+                        break;
+                    case NOTHING_TO_DO:
+                        log("  → " + o.message + ": chuyển nguyên file sang " + REWRITE_DONE_DIR);
+                        break;
+                    case FILE_ERROR:
+                        rewriteSkipped.put(file.getAbsolutePath(), modified);
+                        log("  → " + o.message + " (file đang mở trong Excel?). Tool thử lại khi file thay đổi.");
+                        break;
+                    case STOPPED:
+                        log("  → đã dừng, file vẫn ở " + REWRITE_INBOX_DIR);
+                        return;
+                    case FATAL:
+                        log("  → Claude Code lỗi: " + o.message);
+                        log("  → Đã tắt Rewrite description, file vẫn ở " + REWRITE_INBOX_DIR
+                                + ". Kiểm tra Claude Code (đã đăng nhập chưa, còn lượt dùng không) rồi bật lại.");
+                        disableAutoRewrite("Đã tắt: Claude Code lỗi");
+                        return;
+                }
+            }
+            if (!rewriteStopRequested) setRewriteStatus("Đang theo dõi " + REWRITE_INBOX_DIR);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            // Không để lỗi bất ngờ làm dừng lịch quét
+            log("Rewrite description lỗi: " + e);
+        }
+    }
+
+    private void setRewriteStatus(String text) {
+        Platform.runLater(() -> rewriteStatusLabel.setText(text));
+    }
+
+    /** Lưu model khi chọn / gõ xong (Enter hoặc rời ô). Áp dụng từ file tiếp theo. */
+    private void onRewriteModelChanged(String oldValue, String newValue) {
+        String text = newValue == null ? "" : newValue.trim();
+        String model;
+        if (text.isEmpty() || text.equalsIgnoreCase(REWRITE_MODEL_DEFAULT)) {
+            model = "";
+        } else {
+            try {
+                model = ClaudeCodeRewriter.normalizeModel(text);
+            } catch (IllegalArgumentException e) {
+                AlertUtil.showError("", e.getMessage() + ". Chọn trong danh sách hoặc gõ tên model, ví dụ claude-sonnet-5-5.");
+                Platform.runLater(() -> rewriteModelCombo.setValue(oldValue));
+                return;
+            }
+        }
+        if (model.equals(prefs.get("rewriteModel", ""))) return;
+        prefs.put("rewriteModel", model);
+        if (model.isEmpty()) Platform.runLater(() -> rewriteModelCombo.setValue(REWRITE_MODEL_DEFAULT));
+        log("Rewrite description: model = " + (model.isEmpty() ? "mặc định của tài khoản" : model)
+                + " (áp dụng cho file tiếp theo)");
+    }
+
+    @FXML
+    private void onEditRewritePrompt() {
+        Dialog<ButtonType> dialog = new Dialog<>();
+        dialog.setTitle("Prompt viết lại description");
+        dialog.setHeaderText("Yêu cầu gửi cho Claude khi viết lại description.\n"
+                + "Tool tự thêm thông tin sản phẩm (tên, danh mục, các biến thể, kích thước gói hàng...) vào sau yêu cầu này.\n"
+                + "Không gửi description cũ, ảnh, giá, SKU, thông tin ship.");
+        TextArea area = new TextArea(ClaudeCodeRewriter.promptOrDefault(prefs.get("rewritePrompt", "")));
+        area.setWrapText(true);
+        area.setPrefSize(600, 320);
+        ButtonType reset = new ButtonType("Mặc định", ButtonBar.ButtonData.LEFT);
+        dialog.getDialogPane().getButtonTypes().addAll(reset, ButtonType.OK, ButtonType.CANCEL);
+        dialog.getDialogPane().setContent(area);
+        dialog.getDialogPane().lookupButton(reset).addEventFilter(ActionEvent.ACTION, ev -> {
+            area.setText(ClaudeCodeRewriter.DEFAULT_PROMPT);
+            ev.consume(); // không đóng hộp thoại
+        });
+        if (autoRewriteCheckBox.getScene() != null) dialog.initOwner(autoRewriteCheckBox.getScene().getWindow());
+
+        Optional<ButtonType> result = dialog.showAndWait();
+        if (!result.isPresent() || result.get() != ButtonType.OK) return;
+        String text = area.getText() == null ? "" : area.getText().trim();
+        if (text.isEmpty()) text = ClaudeCodeRewriter.DEFAULT_PROMPT;
+        if (text.length() > Preferences.MAX_VALUE_LENGTH) {
+            AlertUtil.showError("", "Prompt quá dài (tối đa " + Preferences.MAX_VALUE_LENGTH + " ký tự)!");
+            return;
+        }
+        prefs.put("rewritePrompt", text);
+        log("Rewrite description: đã lưu prompt (áp dụng cho file tiếp theo)");
+    }
+
+    @FXML
+    private void onOpenRewriteFolder() {
+        String output = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
+        if (output.isEmpty()) {
+            AlertUtil.showError("", "Output folder not selected!");
+            return;
+        }
+        File inbox = new File(output, REWRITE_INBOX_DIR);
+        if (!inbox.isDirectory() && !inbox.mkdirs()) {
+            AlertUtil.showError("", "Cannot create folder " + inbox.getAbsolutePath() + "!");
+            return;
+        }
+        FileOpener.openFileOrFolder(inbox.getAbsolutePath());
     }
 
     private void log(String message) {

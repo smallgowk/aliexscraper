@@ -379,8 +379,12 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
      */
     private TransformCrawlResponse fetchProduct(TransformRapidDataReq req, boolean newTemplate) throws Exception {
         com.phanduy.aliexscrap.model.LocalProductInfo info = localProductInfos.get(req.id);
-        if (info != null && info.canUseV3()) {
-            TransformRapidDataV3Req v3Req = new TransformRapidDataV3Req(req, info.title, info.images);
+        boolean hasTitle = info != null && info.canUseV3();
+        // Có trong chương trình affiliate: server tự lấy title + ảnh, nên gọi v3 được cả khi chỉ có id
+        if (hasTitle || affiliateFound.contains(req.id)) {
+            TransformRapidDataV3Req v3Req = hasTitle
+                    ? new TransformRapidDataV3Req(req, info.title, info.images)
+                    : new TransformRapidDataV3Req(req, null, null);
             return newTemplate
                     ? ApiCall.getInstance().getNewTemplateProductV3(v3Req)
                     : ApiCall.getInstance().getOldTemplateProductV3(v3Req);
@@ -388,6 +392,37 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         return newTemplate
                 ? ApiCall.getInstance().getNewTemplateProduct(req)
                 : ApiCall.getInstance().getOldTemplateProduct(req);
+    }
+
+    /** Id có trong chương trình affiliate (theo pltool/affiliate/prefetch) của trang đang chạy. */
+    private java.util.Set<String> affiliateFound = java.util.Collections.emptySet();
+
+    /**
+     * Tra trước title + ảnh Affiliate cho các sản phẩm sẽ phải gọi server (chưa có cache), tối đa 100 id
+     * mỗi lần; server gom 20 id mỗi lần gọi AliExpress và giữ kết quả, nên các lần gọi getProduct/v3 sau
+     * không phải chờ Affiliate. Lỗi thì bỏ qua (chạy như cũ).
+     */
+    private void prefetchAffiliate(List<String> items, AliexStoreInfo aliexStoreInfo, String keyCache) {
+        affiliateFound = java.util.Collections.emptySet();
+        if (items == null || items.isEmpty()) return;
+        List<String> ids = new ArrayList<>();
+        for (String id : items) {
+            if (StringUtils.isEmpty(id) || ids.contains(id)) continue;
+            if (!ignoreCache && CacheSvs.getInstance().hasProductCache(id, keyCache)) continue;
+            ids.add(id);
+        }
+        if (ids.isEmpty()) return;
+        TransformRapidDataReq sample = buildProductRequest(ids.get(0), aliexStoreInfo);
+        java.util.Set<String> found = new java.util.HashSet<>();
+        for (int i = 0; i < ids.size(); i += 100) {
+            if (isStop || CrawlExecutor.isStopRequested(runGeneration)) break;
+            AffiliatePrefetchReq req = new AffiliatePrefetchReq();
+            req.diskSerialNumber = sample.toolAndStoreInfo.diskSerialNumber;
+            req.storeSign = sample.toolAndStoreInfo.storeSign;
+            req.ids = new ArrayList<>(ids.subList(i, Math.min(i + 100, ids.size())));
+            found.addAll(ApiCall.getInstance().affiliatePrefetch(req));
+        }
+        affiliateFound = found;
     }
 
     public boolean processNewFormatFlow(List<String> items, AliexStoreInfo aliexStoreInfo) throws Exception {
@@ -407,6 +442,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         ArrayList<TransformCrawlResponse> listResults = new ArrayList<>();
         
         String keyCache = getKeyCache(aliexStoreInfo);
+        prefetchAffiliate(items, aliexStoreInfo, keyCache);
 
         HashMap<String, RapidStoreSeller> hashMapStore = new HashMap<>();
 
@@ -599,6 +635,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         Gson gson = new Gson();
 
         String keyCache = getKeyCache(aliexStoreInfo);
+        prefetchAffiliate(getPageGGProducts, aliexStoreInfo, keyCache);
 
         HashMap<String, RapidStoreSeller> hashMapStore = new HashMap<>();
 

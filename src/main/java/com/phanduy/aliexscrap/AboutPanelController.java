@@ -1,7 +1,10 @@
 package com.phanduy.aliexscrap;
 
+import com.phanduy.aliexscrap.api.ApiCall;
 import com.phanduy.aliexscrap.api.ApiClient;
 import com.phanduy.aliexscrap.api.ApiService;
+import com.phanduy.aliexscrap.model.request.CheckInfoReq;
+import com.phanduy.aliexscrap.model.response.CheckInfoResponse;
 import com.phanduy.aliexscrap.utils.AlertUtil;
 import com.phanduy.aliexscrap.utils.VersionUtils;
 import com.phanduy.aliexscrap.utils.ComputerIdentifier;
@@ -34,17 +37,55 @@ public class AboutPanelController {
 
     private Preferences prefs;
 
+    /** Module gửi khi check info, giống màn hình chính (OldHomePanelController). */
+    private static final String MODULE = "newpltool";
+
     @FXML
     private void initialize() {
         prefs = Preferences.userNodeForPackage(AboutPanelController.class);
-        versionLabel.setText("Version: " + VersionUtils.getAppVersionFromResource());
+        String version = VersionUtils.getAppVersionFromResource();
+        versionLabel.setText("Version: " + version);
         computerSerial.setText(ComputerIdentifier.diskSerial);
-        if (prefs.getBoolean("Latest", false)) {
-            latestVersionLabel.setVisible(true);
+        // Mở About là hỏi server version mới nhất (không phải restart app mới thấy nút Update)
+        updateButton.setVisible(false);
+        latestVersionLabel.setVisible(true);
+        latestVersionLabel.setText("Đang kiểm tra phiên bản mới...");
+        Thread check = new Thread(() -> checkLatestVersion(version), "about-check-version");
+        check.setDaemon(true);
+        check.start();
+    }
+
+    /**
+     * Chạy nền: check info như màn hình chính, lưu Latest / LatestVersion vào prefs rồi hiện kết quả.
+     * Lỗi mạng / server không trả version (vd: máy hết hạn): dùng kết quả lần check trước.
+     */
+    private void checkLatestVersion(String version) {
+        try {
+            CheckInfoResponse info = ApiCall.getInstance().checkInfo(
+                    new CheckInfoReq(version, ComputerIdentifier.getDiskSerialNumber(), MODULE));
+            if (info != null && info.getLatestVersion() != null && !info.getLatestVersion().trim().isEmpty()) {
+                prefs.putBoolean("Latest", info.isLatest());
+                prefs.put("LatestVersion", info.getLatestVersion().trim());
+            }
+        } catch (Exception e) {
+            System.out.println("About: check version failed: " + e.getMessage());
+        }
+        Platform.runLater(this::showVersionState);
+    }
+
+    /** Hiện nút Update khi có bản mới hơn; chưa biết bản mới nhất thì không hiện nút (tránh tải file sai tên). */
+    private void showVersionState() {
+        String latestVersion = prefs.get("LatestVersion", "").trim();
+        latestVersionLabel.setVisible(true);
+        if (latestVersion.isEmpty()) {
             updateButton.setVisible(false);
+            latestVersionLabel.setText("Chưa kiểm tra được phiên bản mới nhất.");
+        } else if (prefs.getBoolean("Latest", false)) {
+            updateButton.setVisible(false);
+            latestVersionLabel.setText("Latest version: " + latestVersion + " (đang dùng bản mới nhất)");
         } else {
-            latestVersionLabel.setVisible(false);
             updateButton.setVisible(true);
+            latestVersionLabel.setText("Latest version: " + latestVersion);
         }
     }
 

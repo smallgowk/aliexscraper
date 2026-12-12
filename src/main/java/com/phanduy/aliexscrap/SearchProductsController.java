@@ -11,6 +11,7 @@ import com.phanduy.aliexscrap.controller.SocketManager;
 import com.phanduy.aliexscrap.interfaces.LocalFileRunner;
 import com.phanduy.aliexscrap.model.ProductPage;
 import com.phanduy.aliexscrap.model.request.RapidSearchCrawlReq;
+import com.phanduy.aliexscrap.search.KeywordBatch;
 import com.phanduy.aliexscrap.search.SavedSearchSession;
 import com.phanduy.aliexscrap.search.SearchSessionStore;
 import com.phanduy.aliexscrap.utils.ExcelReader;
@@ -87,8 +88,8 @@ public class SearchProductsController {
     private static final String MODULE = "newpltool";
     private static final String CURRENCY = "USD";
     private static final int IDS_PER_FILE = 60;
-    /** Sản phẩm quảng cáo: đủ 10 id là ghi 1 file SearchResultAd ngay trong lúc job chạy. */
-    static final int AD_IDS_PER_FILE = 10;
+    /** Sản phẩm quảng cáo: đủ 30 id là ghi 1 file SearchResultAd ngay trong lúc job chạy. */
+    static final int AD_IDS_PER_FILE = 30;
     private static final int MAX_RETRY = 3;
 
     // Không giới hạn số request cho mỗi lần tìm: gửi mức tối đa server nhận (20000 / lần start, resume);
@@ -132,6 +133,12 @@ public class SearchProductsController {
      * thử chạy tiếp; server từ chối khi chưa có quota mới, không tốn request.
      */
     private static final long AUTO_RESUME_CHECK_MINUTES = 10;
+    /** Danh sách từ khóa đang tìm (KeywordBatch, JSON trong prefs). */
+    private static final String PREF_BATCH = "searchKeywordBatch";
+    /** Cách xử lý lượt tìm cũ của một từ khóa: hỏi người dùng / tự chạy tiếp / luôn tạo lượt mới. */
+    private static final int MODE_ASK = 0;
+    private static final int MODE_CONTINUE = 1;
+    private static final int MODE_FRESH = 2;
     /** Job đang chạy lúc tắt app (lưu trong prefs): mở lại thì tự chạy tiếp. */
     private static final String PREF_CLOSED_JOB = "searchClosedWhileRunningJob";
     private static final int CHOICE_CONTINUE = 0;
@@ -301,6 +308,8 @@ public class SearchProductsController {
      * (cùng tiền tố tên file, đánh số page tiếp theo, không ghi trùng id đã lưu).
      */
     static class CrawlSession {
+        /** Tổng số item server có (lần tải danh sách gần nhất), -1 khi chưa biết. Không lưu lại. */
+        transient int serverTotalItems = -1;
         String jobId;
         String keyword;
         File folder;
@@ -331,7 +340,7 @@ public class SearchProductsController {
         final List<String[]> buffer = new ArrayList<>();
         int filePage = 0;
         int totalSaved = 0;
-        // Sản phẩm quảng cáo: thư mục SearchResultAd. Đủ 10 id là ghi 1 file; phần lẻ ghi khi job dừng
+        // Sản phẩm quảng cáo: thư mục SearchResultAd. Đủ 30 id là ghi 1 file; phần lẻ ghi khi job dừng
         // (Done / Pause / Stop). Quảng cáo của sản phẩm đã có ở kết quả thường thì bỏ.
         File adFolder;
         final Set<String> seenAdIds = new HashSet<>();
@@ -530,7 +539,7 @@ public class SearchProductsController {
         if (running) {
             stopRequested = true;
             startStopButton.setDisable(true);
-            log("Đang dừng... (lưu nốt các sản phẩm đã tìm được)");
+            log("Đang dừng: chờ server lấy xong các trang đang dở (thường vài giây), rồi lưu nốt sản phẩm đã tìm được...");
             return;
         }
         if (fetching) {
@@ -545,6 +554,12 @@ public class SearchProductsController {
         String keyword = keywordField.getText() == null ? "" : keywordField.getText().trim();
         if (keyword.isEmpty()) {
             AlertUtil.showError("", "Keyword is empty!");
+            return;
+        }
+        // Nhiều từ khóa cách nhau dấu phẩy: chỉ cho chữ cái, dấu cách, dấu phẩy
+        List<String> keywords = KeywordBatch.parse(keyword);
+        if (keywords == null || keywords.isEmpty()) {
+            AlertUtil.showError("", "Invalid Input");
             return;
         }
         String outputFolder = outputFolderField.getText() == null ? "" : outputFolderField.getText().trim();
@@ -567,14 +582,82 @@ public class SearchProductsController {
         prefs.putBoolean("searchChoiceOnly", choiceOnly);
         prefs.putBoolean("searchFourStarsUp", fourStarsUp);
 
+        launch(() -> startSearch(keywords, regionOption, choiceOnly, fourStarsUp, outputFolder));
+    }
+
+    /**
+     * Chạy trên luồng search. Một từ khóa: như trước (có lượt tìm dở thì hỏi chạy tiếp). Nhiều từ khóa: tìm lần
+     * lượt; danh sách này đang tìm dở (cùng thị trường, bộ lọc, Output Folder) thì hỏi chạy tiếp từ từ khóa
+     * đang dở hay tìm lại cả danh sách.
+     */
+    private void startSearch(List<String> keywords, String regionOption, boolean choiceOnly, boolean fourStarsUp,
+                             String outputFolder) {
+        KeywordBatch saved = loadBatch();
+        if (keywords.size() > 1 && saved != null && saved.sameAs(keywords, regionOption, choiceOnly, fourStarsUp, outputFolder)) {
+            int choice = askContinueBatch(saved);
+            if (choice == CHOICE_CANCEL) {
+                log("Đã huỷ.");
+                return;
+            }
+            if (choice == CHOICE_CONTINUE) {
+                saved.fresh = false;
+                saved.waitingStart = false;
+                saveBatch(saved);
+                log("Chạy tiếp danh sách " + saved.size() + " từ khóa từ \"" + saved.current() + "\" ("
+                        + (saved.index + 1) + "/" + saved.size() + ")");
+                runKeyword(saved, MODE_CONTINUE);
+                return;
+            }
+            KeywordBatch b = newBatch(keywords, regionOption, choiceOnly, fourStarsUp, outputFolder);
+            b.fresh = true;
+            saveBatch(b);
+            log("Tìm lại từ đầu danh sách " + b.size() + " từ khóa: " + b.text());
+            runKeyword(b, MODE_FRESH);
+            return;
+        }
+        KeywordBatch b = newBatch(keywords, regionOption, choiceOnly, fourStarsUp, outputFolder);
+        if (b.size() > 1) {
+            saveBatch(b);
+            log("Tìm lần lượt " + b.size() + " từ khóa: " + b.text());
+        } else {
+            clearBatch();
+        }
+        runKeyword(b, MODE_ASK);
+    }
+
+    private static KeywordBatch newBatch(List<String> keywords, String regionOption, boolean choiceOnly,
+                                         boolean fourStarsUp, String outputFolder) {
+        KeywordBatch b = new KeywordBatch();
+        b.keywords = new ArrayList<>(keywords);
+        b.regionOption = regionOption;
+        b.choiceOnly = choiceOnly;
+        b.fourStarsUp = fourStarsUp;
+        b.outputFolder = outputFolder;
+        return b;
+    }
+
+    /**
+     * Chạy trên luồng search: tìm từ khóa đang đến lượt của danh sách. {@code mode}: lượt tìm cũ của từ khóa này
+     * (đang dừng / đang chạy) thì hỏi (MODE_ASK, như khi tìm một từ khóa), tự chạy tiếp (MODE_CONTINUE) hay bỏ
+     * qua mà tạo lượt mới (MODE_FRESH). Xong từ khóa (server báo DONE) thì pollJob chuyển sang từ khóa sau.
+     */
+    private void runKeyword(KeywordBatch b, int mode) {
+        String keyword = b.current();
+        String regionOption = b.regionOption;
+        boolean choiceOnly = b.choiceOnly;
+        boolean fourStarsUp = b.fourStarsUp;
+        String outputFolder = b.outputFolder;
         // "SA" = thị trường Ả Rập: region SA, locale ar_MA (giống Configs.regionMap)
         String region = REGION_SA.equals(regionOption) ? "SA" : "US";
         String locale = REGION_SA.equals(regionOption) ? "ar_MA" : "en_US";
-        launch(() -> {
-            // Cùng từ khóa, thị trường, bộ lọc mà còn lượt tìm đang dừng (hết quota hôm trước, tắt app...): hỏi chạy tiếp
+        // Đang chờ quota để bắt đầu từ khóa này (tự thử lại mỗi 10 phút): không ghi log lặp lại mỗi lần thử
+        boolean quiet = b.waitingStart;
+        if (b.size() > 1 && !quiet) log("Từ khóa " + (b.index + 1) + "/" + b.size() + ": \"" + keyword + "\"");
+        if (mode != MODE_FRESH) {
+            // Cùng từ khóa, thị trường, bộ lọc mà còn lượt tìm đang dừng (hết quota hôm trước, tắt app...)
             Resumable previous = findResumable(keyword, regionOption, region, locale, choiceOnly, fourStarsUp, outputFolder);
             if (previous != null) {
-                int choice = askContinue(previous);
+                int choice = mode == MODE_ASK ? askContinue(previous) : CHOICE_CONTINUE;
                 if (choice == CHOICE_CANCEL) {
                     log("Đã huỷ.");
                     return;
@@ -585,36 +668,114 @@ public class SearchProductsController {
                 }
                 sessionStore.delete(previous.session.jobId);
             }
-            CrawlSession s = newSession(keyword, regionOption, region, locale, choiceOnly, fourStarsUp, outputFolder);
-            session = s;
-            log("Bắt đầu tìm \"" + keyword + "\" (thị trường " + regionOption + filterText(s) + ")");
-            RapidSearchCrawlReq startReq = RapidSearchCrawlReq.start(diskSerial, MODULE, keyword,
-                    region, locale, CURRENCY, MAX_REQUESTS, PARALLELISM);
-            // Lọc ngay trên server lúc Search, không tốn thêm request
-            startReq.fourStarsUp = fourStarsUp;
-            // Rapid chỉ cho biết hàng Choice ở thị trường US. Thị trường khác: kiểm tra lúc Fetching search data
-            // (sheet Config ghi "Choice only" = Yes)
-            startReq.choiceOnly = choiceOnly && "US".equals(region);
-            if (choiceOnly && !"US".equals(region)) {
-                log("Thị trường " + regionOption + ": Rapid không lọc được Choice lúc Search, "
-                        + "tool sẽ kiểm tra Choice cho từng sản phẩm lúc Fetch.");
+        }
+        CrawlSession s = newSession(keyword, regionOption, region, locale, choiceOnly, fourStarsUp, outputFolder);
+        session = s;
+        if (!quiet) log("Bắt đầu tìm \"" + keyword + "\" (thị trường " + regionOption + filterText(s) + ")");
+        RapidSearchCrawlReq startReq = RapidSearchCrawlReq.start(diskSerial, MODULE, keyword,
+                region, locale, CURRENCY, MAX_REQUESTS, PARALLELISM);
+        // Lọc ngay trên server lúc Search, không tốn thêm request
+        startReq.fourStarsUp = fourStarsUp;
+        // Rapid chỉ cho biết hàng Choice ở thị trường US. Thị trường khác: kiểm tra lúc Fetching search data
+        // (sheet Config ghi "Choice only" = Yes)
+        startReq.choiceOnly = choiceOnly && "US".equals(region);
+        if (choiceOnly && !"US".equals(region) && !quiet) {
+            log("Thị trường " + regionOption + ": Rapid không lọc được Choice lúc Search, "
+                    + "tool sẽ kiểm tra Choice cho từng sản phẩm lúc Fetch.");
+        }
+        if (stopRequested) {
+            log("Đã dừng trước khi bắt đầu tìm.");
+            return;
+        }
+        ApiResponse<JsonElement> body = callApi("start", () -> apiService.rapidCrawlStart(startReq));
+        if (b.size() > 1 && isDailyLimit(body)) {
+            // Hết quota ngày lúc sang từ khóa mới: tự chạy tiếp sẽ bắt đầu từ khóa này khi có quota
+            if (!b.waitingStart) {
+                log("Chưa có quota request ngày mới để tìm \"" + keyword + "\"" + (autoResumeEnabled
+                        ? ": tool tự thử lại mỗi " + AUTO_RESUME_CHECK_MINUTES + " phút (kể cả khi tắt app rồi mở lại)."
+                        : ". Bật \"Tự chạy tiếp\", hoặc khi sang ngày mới thì " + HOW_TO_CONTINUE + "."));
             }
-            if (stopRequested) {
-                log("Đã dừng trước khi bắt đầu tìm.");
-                return;
+            b.waitingStart = true;
+            saveBatch(b);
+            return;
+        }
+        JsonObject job = jobOf(body, "start");
+        if (job == null) return;
+        if (b.waitingStart) {
+            b.waitingStart = false;
+            saveBatch(b);
+            log("Đã có quota: bắt đầu tìm từ khóa " + (b.index + 1) + "/" + b.size() + " \"" + keyword + "\"");
+        }
+        s.jobId = str(job, "id");
+        s.lastStatus = STATUS_RUNNING;
+        prefs.remove(PREF_CLOSED_JOB);
+        persist(s);
+        int remain = body.getRemainRequest();
+        if (remain >= 0) RemainRequestHub.getInstance().publish(remain);
+        log("Đã bắt đầu tìm (còn " + remain + " request trong ngày)");
+        pollJob(s);
+    }
+
+    /**
+     * Chạy trên luồng search, khi lượt tìm {@code s} xong hẳn (DONE): là từ khóa đang tìm của danh sách thì sang
+     * từ khóa sau, hết danh sách thì báo xong. Bấm Stop thì không sang.
+     */
+    private void nextKeyword(CrawlSession s) {
+        KeywordBatch b = loadBatch();
+        if (b == null || !b.isCurrent(s.keyword, s.outputFolder)) return;
+        if (!b.hasNext()) {
+            clearBatch();
+            log("Đã tìm xong cả " + b.size() + " từ khóa: " + b.text() + ".");
+            return;
+        }
+        b.index++;
+        b.waitingStart = false;
+        saveBatch(b);
+        if (stopRequested) {
+            log("Đã dừng. Từ khóa tiếp theo: \"" + b.current() + "\" (" + (b.index + 1) + "/" + b.size() + "). "
+                    + "Muốn tìm tiếp: " + HOW_TO_CONTINUE + ".");
+            return;
+        }
+        runKeyword(b, b.fresh ? MODE_FRESH : MODE_CONTINUE);
+    }
+
+    private KeywordBatch loadBatch() {
+        return KeywordBatch.fromJson(prefs.get(PREF_BATCH, null));
+    }
+
+    private void saveBatch(KeywordBatch b) {
+        prefs.put(PREF_BATCH, b.toJson());
+    }
+
+    private void clearBatch() {
+        prefs.remove(PREF_BATCH);
+    }
+
+    /** Hộp thoại trên FX thread: danh sách từ khóa đang tìm dở. Chạy tiếp / Tìm lại từ đầu / Huỷ. */
+    private int askContinueBatch(KeywordBatch b) {
+        CompletableFuture<Integer> answer = new CompletableFuture<>();
+        Platform.runLater(() -> {
+            try {
+                ButtonType cont = new ButtonType("Chạy tiếp", ButtonBar.ButtonData.OK_DONE);
+                ButtonType fresh = new ButtonType("Tìm lại từ đầu", ButtonBar.ButtonData.OTHER);
+                ButtonType cancel = new ButtonType("Huỷ", ButtonBar.ButtonData.CANCEL_CLOSE);
+                Alert alert = new Alert(Alert.AlertType.CONFIRMATION, "", cont, fresh, cancel);
+                alert.setTitle("Search Products");
+                alert.setHeaderText("Danh sách " + b.size() + " từ khóa này đang tìm dở");
+                String done = b.index > 0 ? " Đã xong: " + String.join(", ", b.keywords.subList(0, b.index)) + "." : "";
+                alert.setContentText("Đang ở từ khóa " + (b.index + 1) + "/" + b.size() + ": \"" + b.current() + "\"."
+                        + done + "\n\n"
+                        + "• Chạy tiếp: tìm tiếp \"" + b.current() + "\" từ chỗ đã dừng, rồi các từ khóa còn lại.\n"
+                        + "• Tìm lại từ đầu: tìm lại cả danh sách từ \"" + b.keywords.get(0)
+                        + "\", tốn lại request và có thể trùng sản phẩm đã có.");
+                Optional<ButtonType> picked = alert.showAndWait();
+                answer.complete(!picked.isPresent() || picked.get() == cancel ? CHOICE_CANCEL
+                        : picked.get() == fresh ? CHOICE_FRESH : CHOICE_CONTINUE);
+            } catch (Exception e) {
+                answer.complete(CHOICE_CANCEL);
             }
-            ApiResponse<JsonElement> body = callApi("start", () -> apiService.rapidCrawlStart(startReq));
-            JsonObject job = jobOf(body, "start");
-            if (job == null) return;
-            s.jobId = str(job, "id");
-            s.lastStatus = STATUS_RUNNING;
-            prefs.remove(PREF_CLOSED_JOB);
-            persist(s);
-            int remain = body.getRemainRequest();
-            if (remain >= 0) RemainRequestHub.getInstance().publish(remain);
-            log("Đã bắt đầu tìm (còn " + remain + " request trong ngày)");
-            pollJob(s);
         });
+        return answer.join();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -830,6 +991,13 @@ public class SearchProductsController {
 
     /** FX thread: đủ điều kiện thì tự chạy tiếp (mỗi 10 phút, khi có quota trở lại, khi socket kết nối, khi mở app). */
     private void tryAutoResume() {
+        KeywordBatch b = loadBatch();
+        if (b != null && b.waitingStart && autoResumeEnabled && !running && !fetching && !otherBlockBusy.getAsBoolean()
+                && isSocketConnected()) {
+            // Danh sách từ khóa chờ quota để bắt đầu từ khóa tiếp theo (server từ chối thì không tốn request)
+            launch(() -> runKeyword(b, b.fresh ? MODE_FRESH : MODE_CONTINUE));
+            return;
+        }
         CrawlSession s = session;
         if (!autoResumeEnabled || running || fetching || s == null || s.jobId == null || s.autoResumeBlocked) return;
         // Block khác đang chạy: đợi lần kiểm tra sau (mỗi 10 phút), mỗi lúc chỉ một block chạy
@@ -841,6 +1009,22 @@ public class SearchProductsController {
     /** FX thread, lúc mở màn hình: mở lại lượt tìm dở gần nhất (lấy nốt sản phẩm chưa ghi, rồi tự chạy tiếp nếu được). */
     private void restoreLastSession() {
         if (running || fetching || session != null) return;
+        KeywordBatch batch = loadBatch();
+        if (batch != null && batch.waitingStart) {
+            // Đã xong từ khóa trước, chờ quota ngày mới để bắt đầu từ khóa này
+            keywordField.setText(batch.text());
+            if (batch.regionOption != null) regionCombo.setValue(batch.regionOption);
+            choiceCheckBox.setSelected(batch.choiceOnly);
+            fourStarsCheckBox.setSelected(batch.fourStarsUp);
+            if (batch.outputFolder != null) outputFolderField.setText(batch.outputFolder);
+            log("Đã tải lại lịch sử search gần nhất: danh sách " + batch.size() + " từ khóa (" + batch.text()
+                    + "), đang chờ quota ngày mới để tìm từ khóa " + (batch.index + 1) + "/" + batch.size() + " \""
+                    + batch.current() + "\"." + (autoResumeEnabled ? " Tool sẽ tự bắt đầu khi có quota."
+                    : " Muốn tìm tiếp: " + HOW_TO_CONTINUE + "."));
+            updateStartButtonState();
+            tryAutoResume();
+            return;
+        }
         List<SavedSearchSession> saved = sessionStore.loadAll();
         if (saved.isEmpty()) return;
         CrawlSession s = fromSaved(saved.get(0));
@@ -848,6 +1032,10 @@ public class SearchProductsController {
         session = s;
         showSessionInForm(s);
         log(restoredIntro(s));
+        if (batch != null && batch.isCurrent(s.keyword, s.outputFolder) && batch.size() > 1) {
+            log("Từ khóa này là từ khóa " + (batch.index + 1) + "/" + batch.size() + " trong danh sách: " + batch.text()
+                    + ". Xong từ khóa này tool sẽ tìm tiếp các từ khóa sau.");
+        }
         if (isStoppedAndSaved(s)) {
             // Đã dừng và đã ghi hết sản phẩm: chỉ hiện lại (bấm Search để chạy tiếp), không theo dõi / tải lại gì
             log(restoredNextStep(s));
@@ -900,7 +1088,8 @@ public class SearchProductsController {
     }
 
     private void showSessionInForm(CrawlSession s) {
-        keywordField.setText(s.keyword);
+        KeywordBatch b = loadBatch();
+        keywordField.setText(b != null && b.isCurrent(s.keyword, s.outputFolder) ? b.text() : s.keyword);
         if (s.regionOption != null) regionCombo.setValue(s.regionOption);
         choiceCheckBox.setSelected(s.choiceOnly);
         fourStarsCheckBox.setSelected(s.fourStarsUp);
@@ -1297,6 +1486,7 @@ public class SearchProductsController {
                 if (cancel != null && cancel.status != 200) {
                     log("Lỗi khi dừng: " + toVietnamese(errorOf(cancel)));
                 }
+                showSearchPhase(s, "Đang chờ server dừng...");
             }
 
             ApiResponse<JsonElement> body = callApi("status",
@@ -1357,8 +1547,12 @@ public class SearchProductsController {
             }
         }
 
-        // Job đã dừng: quét lại toàn bộ items (không tốn quota Rapid) để lấy hết, bỏ trùng theo itemId
+        // Job đã dừng: tải nốt items (không tốn quota Rapid) để lấy hết, bỏ trùng theo itemId
         if (STATUS_DONE.equals(status) || STATUS_PAUSED.equals(status) || STATUS_CANCELLED.equals(status)) {
+            if (cancelSent) {
+                log("Server đã dừng sau " + Math.max(1, (System.currentTimeMillis() - cancelSentAt) / 1000)
+                        + " giây. Đang tải nốt sản phẩm và ghi file...");
+            }
             sweepAllItems(s);
         }
         flushRemainder(s);
@@ -1375,6 +1569,7 @@ public class SearchProductsController {
                     + SEARCH_RESULT_AD_DIR : "");
         if (STATUS_DONE.equals(status)) {
             log("Hoàn tất: " + summary + ". Đã lấy hết sản phẩm có thể tìm được cho từ khóa này.");
+            nextKeyword(s);
         } else if (STATUS_PAUSED.equals(status)) {
             log("Tạm dừng: " + toVietnamese(message) + " (" + summary + ")");
             if (autoResumeEnabled && shouldAutoResume(s)) {
@@ -1415,6 +1610,7 @@ public class SearchProductsController {
         writeFullChunks(s);
         writeFullAdChunks(s);
         persist(s);
+        if (data.has("totalItems") && !data.get("totalItems").isJsonNull()) s.serverTotalItems = num(data, "totalItems");
         return num(data, "totalPages");
     }
 
@@ -1475,18 +1671,50 @@ public class SearchProductsController {
         }
     }
 
+    /**
+     * Job đã dừng (server không thêm item nữa): tải nốt phần đuôi, từ trước vị trí đã đọc ITEMS_TAIL_MARGIN item.
+     * Đã đọc đủ số item server có thì xong; còn thiếu (item bị chèn lệch thứ tự xa hơn) mới đọc lại toàn bộ.
+     * Đọc lại toàn bộ tốn ~1,5 giây mỗi 200 sản phẩm (4.000 sản phẩm ≈ 30 giây) nên chỉ làm khi cần, có báo log.
+     */
     private void sweepAllItems(CrawlSession s) {
         int before = itemsRead(s);
-        int page = 0;
+        s.serverTotalItems = -1;
+        int firstPage = Math.max(0, before - ITEMS_TAIL_MARGIN) / SWEEP_PAGE_SIZE;
+        showSearchPhase(s, "Đang tải nốt sản phẩm còn lại...");
+        boolean ok = readItemPages(s, firstPage, null);
+        int total = s.serverTotalItems;
+        if (ok && firstPage > 0 && total > itemsRead(s)) {
+            int pages = (total + SWEEP_PAGE_SIZE - 1) / SWEEP_PAGE_SIZE;
+            log("Còn thiếu " + (total - itemsRead(s)) + " sản phẩm so với server: đang kiểm tra lại toàn bộ " + total
+                    + " sản phẩm (" + pages + " lượt tải, khoảng " + Math.max(1, pages * 3 / 2) + " giây), vui lòng chờ...");
+            readItemPages(s, 0, "Đang kiểm tra lại");
+        }
+        int added = itemsRead(s) - before;
+        if (added > 0) {
+            log("Đã tải nốt " + added + " id còn lại");
+        }
+        updateSearchProgress(s);
+    }
+
+    /** Đọc từ trang {@code firstPage} đến hết; {@code phase} khác null thì hiện "phase: trang x/y" cạnh nút Search. */
+    private boolean readItemPages(CrawlSession s, int firstPage, String phase) {
+        int page = firstPage;
         int totalPages;
         do {
+            if (phase != null && s.serverTotalItems > 0) {
+                int pages = (s.serverTotalItems + SWEEP_PAGE_SIZE - 1) / SWEEP_PAGE_SIZE;
+                showSearchPhase(s, phase + ": " + (page + 1) + "/" + pages);
+            }
             totalPages = fetchItemsPage(s, page, SWEEP_PAGE_SIZE);
             page++;
         } while (totalPages >= 0 && page < totalPages);
-        int added = itemsRead(s) - before;
-        if (added > 0) {
-            log("Kiểm tra lại toàn bộ kết quả: thêm " + added + " id còn sót");
-        }
+        return totalPages >= 0;
+    }
+
+    /** Dòng 2 cạnh nút Search khi đang chờ / đang tải nốt (dòng 1 vẫn là số tìm được). */
+    private void showSearchPhase(CrawlSession s, String phase) {
+        String text = "Tìm được: " + s.itemCount + "\n" + phase;
+        Platform.runLater(() -> searchProgressLabel.setText(text));
     }
 
     private void writeFullChunks(CrawlSession s) {
@@ -1514,7 +1742,7 @@ public class SearchProductsController {
         persist(s);
     }
 
-    /** Khi job dừng: ghi nốt các sản phẩm quảng cáo còn giữ (dưới 10 id thì vẫn ghi 1 file cuối). */
+    /** Khi job dừng: ghi nốt các sản phẩm quảng cáo còn giữ (dưới 30 id thì vẫn ghi 1 file cuối). */
     private void flushAds(CrawlSession s) {
         s.adBuffer.removeIf(r -> s.seenIds.contains(r[0]));
         writeAds(s, false);
@@ -1522,7 +1750,7 @@ public class SearchProductsController {
 
     /**
      * Ghi sản phẩm quảng cáo đang giữ ra Output Folder\SearchResultAd, AD_IDS_PER_FILE id mỗi file (cùng định
-     * dạng file SearchResults). {@code fullOnly}: chỉ ghi các file đủ 10 id, phần lẻ giữ lại chờ thêm.
+     * dạng file SearchResults). {@code fullOnly}: chỉ ghi các file đủ 30 id, phần lẻ giữ lại chờ thêm.
      */
     private void writeAds(CrawlSession s, boolean fullOnly) {
         if (s.adBuffer.isEmpty()) return;

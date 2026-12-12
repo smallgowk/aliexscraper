@@ -587,7 +587,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                                 store.storeRating != null ? "" + store.storeRating.sellerScore : "",
                                 "" + store.storeFollowers,
                                 store.storeRating != null ? "" + store.storeRating.sellerTotalNum : ""
-                        )
+                        ).withSellerId(store.sellerId, store.storeId)
                 );
             }
         }
@@ -790,7 +790,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
                                 store.storeRating != null ? "" + store.storeRating.sellerScore : "",
                                 "" + store.storeFollowers,
                                 store.storeRating != null ? "" + store.storeRating.sellerTotalNum : ""
-                        )
+                        ).withSellerId(store.sellerId, store.storeId)
                 );
             }
         }

@@ -98,7 +98,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         this.outputFileName = outputFileName;
     }
 
-    // Fetching search data với Ignore Cache: không đọc cache sản phẩm, luôn gọi server (vẫn lưu đè cache)
+    // Ignore Cache (Run, Run Local Product, chrome extension): không đọc cache sản phẩm, luôn gọi server (vẫn lưu đè cache)
     private boolean ignoreCache;
 
     public void setIgnoreCache(boolean ignoreCache) {
@@ -109,7 +109,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
      * Sản phẩm trong cache, null = phải gọi server (kết quả được lưu đè vào cache).
      * Dùng cache của sản phẩm đã lấy được (kể cả khi server trả listProducts rỗng);
      * sản phẩm lỗi ở lần chạy trước (cache chỉ có dấu lỗi) thì gọi lại.
-     * Fetching search data với Ignore Cache: luôn gọi server.
+     * Ignore Cache: luôn gọi server.
      */
     private TransformCrawlResponse readProductCache(String productId, String keyCache) {
         if (ignoreCache) return null;

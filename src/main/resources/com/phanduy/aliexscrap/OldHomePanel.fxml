@@ -5,12 +5,17 @@
 <?import javafx.scene.image.ImageView?>
 <?import javafx.scene.layout.*?>
 <?import javafx.util.Callback?>
+<!-- Một màn hình, 3 cột:
+     - Configs (trái): Disk SN và 4 block cấu hình.
+     - Bảng điều khiển (giữa): 4 block chạy, dưới cùng là thông báo chung (request còn lại, socket).
+     - Logs (phải): co giãn theo cửa sổ.
+     Các block của phần Search (SearchProductsPanel.fxml) được gắn vào các ô *Slot khi mở màn hình
+     (OldHomePanelController.mountSearchPanel). -->
 <VBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.phanduy.aliexscrap.OldHomePanelController">
     <MenuBar>
         <menus>
             <Menu text="Menus">
                 <items>
-                    <MenuItem text="Search Products" onAction="#showSearchProductsPanel"/>
                     <MenuItem text="About" onAction="#showAboutPanel"/>
                     <MenuItem text="Clear Cache" onAction="#onClearCacheButton"/>
                 </items>
@@ -18,122 +23,227 @@
         </menus>
     </MenuBar>
 
-    <AnchorPane xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1"
-                prefWidth="500.0" prefHeight="700.0">
+    <HBox spacing="12" VBox.vgrow="ALWAYS">
+        <padding>
+            <Insets top="10" right="10" bottom="10" left="10"/>
+        </padding>
 
-        <children>
-            <VBox spacing="10" AnchorPane.topAnchor="10" AnchorPane.bottomAnchor="10"
-                  AnchorPane.leftAnchor="10" AnchorPane.rightAnchor="10">
+        <!-- ===================== Cột Cấu hình ===================== -->
+        <!-- Rộng 520: nội dung block lùi vào 20px mà ô "Tự chạy tiếp..." vẫn nằm trên một dòng -->
+        <!-- Ẩn / hiện bằng nút Hide Configs / Show Configs ở Bảng điều khiển -->
+        <VBox fx:id="configsPanel" spacing="10" minWidth="520" prefWidth="520" maxWidth="520">
+            <Label text="Configs" style="-fx-font-weight: bold; -fx-font-size: 18px;"/>
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Disk SN:" minWidth="125"/>
+                <TextField fx:id="diskField" HBox.hgrow="ALWAYS" editable="false"/>
+            </HBox>
 
-                <!-- Input Settings -->
-                <HBox spacing="20" alignment="CENTER_LEFT">
-                    <Label text="Input" style="-fx-font-weight: bold;"/>
-                    <Separator HBox.hgrow="ALWAYS"/>
-                </HBox>
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Disk SN:" minWidth="85"/>
-                    <TextField fx:id="diskField" HBox.hgrow="ALWAYS" editable="false"/>
-                </HBox>
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Config File:" minWidth="85"/>
-                    <TextField fx:id="configFileField" HBox.hgrow="ALWAYS"/>
-                    <Button fx:id="browseConfigFile" text="Browse..."
-                            onAction="#onBrowserConfigFile"/>
-                    <Button text="Open"
-                            onAction="#onOpenConfigFile"/>
-                </HBox>
+            <!-- Cấu hình cho chức năng tìm kiếm (phần Search) -->
+            <VBox fx:id="searchConfigSlot">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+            </VBox>
 
+            <!-- Cấu hình cho chức năng lấy thông tin sản phẩm từ file id có sẵn (Run Local Product) -->
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+                <Label text="Lấy thông tin sản phẩm từ file chứa ids"
+                       style="-fx-font-weight: bold;" minWidth="-Infinity"/>
+                <Separator HBox.hgrow="ALWAYS"/>
+            </HBox>
+            <!-- Nội dung block lùi vào 20px -->
+            <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
                 <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Local Products:" minWidth="85"/>
+                    <Label text="Local Products:" minWidth="125"/>
                     <TextField fx:id="productIdsField" HBox.hgrow="ALWAYS"/>
-                    <Button fx:id="browseproductIdsFile" text="Browse..."
-                            onAction="#onBrowserProductIdsFile"/>
-                    <Button text="Open"
-                            onAction="#onOpenProductIdsFile"/>
-
-                </HBox>
-
-                <!-- Output Settings -->
-
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Output" style="-fx-font-weight: bold;"/>
-                    <Separator HBox.hgrow="ALWAYS"/>
-                </HBox>
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Amz Templates:" minWidth="85"/>
-                    <TextField fx:id="amzProductTemplate1Field" HBox.hgrow="ALWAYS"/>
-                    <Button fx:id="browseTemplate1" text="Browse..."
-                            onAction="#onBrowserAmzProductTempFile1"/>
-                    <Button text="Open"
-                            onAction="#onOpenAmzProductTempFile1"/>
-                </HBox>
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Output Folder:" minWidth="85"/>
-                    <TextField fx:id="outputField" HBox.hgrow="ALWAYS"/>
-                    <Button fx:id="browseOutput" text="Browse..."
-                            onAction="#onBrowserOutputFolder"/>
-                    <Button text="Open"
-                            onAction="#onOpenOutputFolder"/>
-                </HBox>
-
-
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Label text="Cache controller" style="-fx-font-weight: bold;"/>
-                    <Separator HBox.hgrow="ALWAYS"/>
-                </HBox>
-
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Button fx:id="fetchButton" text="Run Local Product"
-                            onAction="#onFetchProductIdsFile"/>
-                    <Region HBox.hgrow="ALWAYS"/>
-                    <Button fx:id="syncCache" text="Run Extension Cache"
-                            onAction="#onSyncCache"/>
-                </HBox>
-
-                <!-- Tiến độ Run Local Product: thành công / tổng số sản phẩm trong file -->
-                <HBox fx:id="localProgressBox" spacing="10" alignment="CENTER_LEFT" visible="false" managed="false">
-                    <Label fx:id="localProgressLabel" style="-fx-font-weight: bold;"/>
-                </HBox>
-
-                <Separator>
-                    <VBox.margin>
-                        <Insets top="10"/>
-                    </VBox.margin>
-                </Separator>
-<!--                <HBox spacing="10" alignment="CENTER_LEFT">-->
-<!--                    <Label text="Extension" style="-fx-font-weight: bold;"/>-->
-<!--                    <Separator HBox.hgrow="ALWAYS"/>-->
-<!--                </HBox>-->
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Button fx:id="startButton" text="Start"
-                            onAction="#onStart"/>
-                    <Region fx:id="leftSpacer" HBox.hgrow="ALWAYS"/>
-                    <Label fx:id="statusLabel" text="" visible="false" style="-fx-text-fill: blue;" alignment="CENTER"/>
-                    <Region fx:id="rightSpacer" HBox.hgrow="ALWAYS"/>
-                </HBox>
-
-
-                <!-- TableView trạng thái crawl -->
-                <TableView fx:id="crawlTable" prefHeight="200" VBox.vgrow="ALWAYS">
-                    <columns>
-                        <TableColumn fx:id="signatureCol" text="Signature" prefWidth="290"/>
-                        <TableColumn fx:id="pageCol" text="Page" prefWidth="60"/>
-                        <TableColumn fx:id="progressCol" text="Status" prefWidth="115"/>
-                    </columns>
-                </TableView>
-
-                <HBox spacing="10" alignment="CENTER_LEFT">
-                    <Button fx:id="clearButton" text="Clear"
-                            onAction="#onClearButton"/>
-                    <Label fx:id="downloadImageLabel" text="" visible="true" style="-fx-text-fill: blue;"/>
-                    <Region HBox.hgrow="ALWAYS"/>
-                    <Label fx:id="remainRequestLabel" text="Remain requests: " visible="false" style="-fx-text-fill: blue;"/>
-                    <Label fx:id="remainRequest" text="" visible="false" style="-fx-text-fill: blue;"/>
-                    <ImageView fx:id="socketStatusIcon" fitWidth="12" fitHeight="12" preserveRatio="true" smooth="true"/>
+                    <Button fx:id="browseproductIdsFile" text="Browse..." onAction="#onBrowserProductIdsFile"/>
+                    <Button text="Open" onAction="#onOpenProductIdsFile"/>
                 </HBox>
             </VBox>
-        </children>
-    </AnchorPane>
+
+            <!-- Output Folders: nơi lưu kết quả của chrome extension và Run Local Product -->
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+                <Label text="Output Folders" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
+                <Separator HBox.hgrow="ALWAYS"/>
+            </HBox>
+            <!-- Nội dung block lùi vào 20px -->
+            <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <Label text="Output Folder:" minWidth="125"/>
+                    <TextField fx:id="outputField" HBox.hgrow="ALWAYS"/>
+                    <Button fx:id="browseOutput" text="Browse..." onAction="#onBrowserOutputFolder"/>
+                    <Button text="Open" onAction="#onOpenOutputFolder"/>
+                </HBox>
+            </VBox>
+
+            <!-- Cấu hình lấy thông tin chi tiết sản phẩm: dùng chung cho mọi cách lấy sản phẩm -->
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+                <Label text="Lấy thông tin chi tiết sản phẩm" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
+                <Separator HBox.hgrow="ALWAYS"/>
+            </HBox>
+            <!-- Nội dung block lùi vào 20px -->
+            <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <Label text="Config File:" minWidth="125"/>
+                    <TextField fx:id="configFileField" HBox.hgrow="ALWAYS"/>
+                    <Button fx:id="browseConfigFile" text="Browse..." onAction="#onBrowserConfigFile"/>
+                    <Button text="Open" onAction="#onOpenConfigFile"/>
+                </HBox>
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <Label text="Amz Templates:" minWidth="125"/>
+                    <TextField fx:id="amzProductTemplate1Field" HBox.hgrow="ALWAYS"/>
+                    <Button fx:id="browseTemplate1" text="Browse..." onAction="#onBrowserAmzProductTempFile1"/>
+                    <Button text="Open" onAction="#onOpenAmzProductTempFile1"/>
+                </HBox>
+                <!-- Ô Ignore Cache của phần Search -->
+                <VBox fx:id="ignoreCacheSlot"/>
+            </VBox>
+        </VBox>
+
+        <Separator fx:id="configsSeparator" orientation="VERTICAL"/>
+
+        <!-- ===================== Cột Điều khiển ===================== -->
+        <!-- Rộng 335 (2/3 của 500 trước đây): dòng tiến độ dài thì xuống dòng -->
+        <VBox spacing="10" minWidth="335" prefWidth="335" maxWidth="335">
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Bảng điều khiển" style="-fx-font-weight: bold; -fx-font-size: 18px;" minWidth="-Infinity"/>
+                <Region HBox.hgrow="ALWAYS"/>
+                <!-- Ẩn / hiện cột Configs: cột Logs giãn ra lấp chỗ trống -->
+                <Button fx:id="toggleConfigsButton" text="Hide Configs" minWidth="-Infinity" onAction="#onToggleConfigs"/>
+            </HBox>
+            <!-- Block 1: Tìm kiếm sản phẩm (phần Search) -->
+            <VBox fx:id="searchControlSlot"/>
+
+            <!-- Block 2: Lấy thông tin các sản phẩm vừa tìm kiếm (phần Search) -->
+            <VBox fx:id="fetchControlSlot">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+            </VBox>
+
+            <!-- Block 3: khoá (mờ đi) khi block khác đang chạy, xem OldHomePanelController.refreshControlBlocks -->
+            <VBox fx:id="localBlock" spacing="10">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+                <!-- Block 3 -->
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <Label text="Lấy thông tin sản phẩm từ file chứa ids" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
+                    <Separator HBox.hgrow="ALWAYS"/>
+                </HBox>
+                <!-- Chú thích dưới tiêu đề block, không lùi vào như nội dung block -->
+                <Label styleClass="block-note" style="-fx-font-size: 11px; -fx-text-fill: #6b6b6b;" wrapText="true"
+                       minHeight="-Infinity" text="File output nằm ở Output Folder. File sản phẩm nên có title và images">
+                    <VBox.margin>
+                        <Insets top="-6"/>
+                    </VBox.margin>
+                </Label>
+                <!-- Nội dung block lùi vào 20px -->
+                <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+                    <HBox spacing="12" alignment="CENTER_LEFT">
+                        <Button fx:id="fetchButton" text="Run Local Product" minWidth="-Infinity" onAction="#onFetchProductIdsFile"/>
+                        <!-- Tiến độ Run Local Product: thành công / tổng số sản phẩm trong file -->
+                        <HBox fx:id="localProgressBox" alignment="CENTER_LEFT" visible="false" managed="false">
+                            <Label fx:id="localProgressLabel" style="-fx-font-weight: bold;" wrapText="true"
+                                   minWidth="0" minHeight="-Infinity"/>
+                        </HBox>
+                    </HBox>
+                </VBox>
+            </VBox>
+
+            <!-- Block 4 -->
+            <VBox fx:id="extensionBlock" spacing="10" VBox.vgrow="ALWAYS">
+                <VBox.margin>
+                    <Insets top="6"/>
+                </VBox.margin>
+                <!-- Block 4 -->
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <Label text="Cào sản phẩm từ store và từ khóa với chrome extension" style="-fx-font-weight: bold;"
+                           minWidth="-Infinity"/>
+                    <Separator HBox.hgrow="ALWAYS"/>
+                </HBox>
+                <!-- Chú thích dưới tiêu đề block, không lùi vào như nội dung block -->
+                <Label styleClass="block-note" style="-fx-font-size: 11px; -fx-text-fill: #6b6b6b;" wrapText="true"
+                       minHeight="-Infinity" text="File output nằm ở Output Folder">
+                    <VBox.margin>
+                        <Insets top="-6"/>
+                    </VBox.margin>
+                </Label>
+                <!-- Nội dung block lùi vào 20px -->
+                <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+                    <HBox spacing="10" alignment="CENTER_LEFT">
+                        <Button fx:id="startButton" text="Start" onAction="#onStart"/>
+                        <Region HBox.hgrow="ALWAYS"/>
+                        <Button fx:id="syncCache" text="Run Extension Cache" onAction="#onSyncCache"/>
+                    </HBox>
+                    <HBox alignment="CENTER_LEFT">
+                        <Region fx:id="leftSpacer" HBox.hgrow="ALWAYS"/>
+                        <Label fx:id="statusLabel" text="" visible="false" style="-fx-text-fill: blue;" alignment="CENTER"
+                               textAlignment="CENTER" wrapText="true" minWidth="0" minHeight="-Infinity"/>
+                        <Region fx:id="rightSpacer" HBox.hgrow="ALWAYS"/>
+                    </HBox>
+                </VBox>
+            </VBox>
+
+            <!-- Thông báo chung -->
+            <Separator/>
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label fx:id="remainRequestLabel" text="Remain requests: " visible="false" style="-fx-text-fill: blue;" minWidth="-Infinity"/>
+                <Label fx:id="remainRequest" text="" visible="false" style="-fx-text-fill: blue;" minWidth="-Infinity"/>
+                <ImageView fx:id="socketStatusIcon" fitWidth="12" fitHeight="12" preserveRatio="true" smooth="true"/>
+                <!-- Cảnh báo socket của phần Search -->
+                <HBox fx:id="searchStatusSlot" alignment="CENTER_LEFT" minWidth="0" HBox.hgrow="ALWAYS"/>
+            </HBox>
+        </VBox>
+
+        <Separator orientation="VERTICAL"/>
+
+        <!-- ===================== Cột Logs (phần Search) ===================== -->
+        <!-- Chia đôi chiều cao: Logs ở trên, Trạng thái lấy thông tin chi tiết ở dưới -->
+        <!-- Logs rộng 570 cho dễ đọc; màn hình nhỏ thì co lại, tối thiểu 240 -->
+        <GridPane vgap="12" minWidth="240" prefWidth="570" HBox.hgrow="ALWAYS">
+            <columnConstraints>
+                <ColumnConstraints hgrow="ALWAYS" fillWidth="true"/>
+            </columnConstraints>
+            <rowConstraints>
+                <RowConstraints percentHeight="50" vgrow="ALWAYS" fillHeight="true"/>
+                <RowConstraints percentHeight="50" vgrow="ALWAYS" fillHeight="true"/>
+            </rowConstraints>
+            <VBox fx:id="logsSlot" minHeight="0" GridPane.rowIndex="0"/>
+
+            <!-- Tiến độ lấy thông tin chi tiết của Run, Run Local Product và chrome extension.
+                 Không bị khoá theo block của Bảng điều khiển; Clear chỉ khoá khi Run đang chạy
+                 (OldHomePanelController.refreshControlBlocks) -->
+            <VBox spacing="10" minHeight="0" GridPane.rowIndex="1">
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <Label text="Trạng thái lấy thông tin chi tiết" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
+                    <Separator HBox.hgrow="ALWAYS"/>
+                </HBox>
+                <!-- TableView trạng thái crawl -->
+                <TableView fx:id="crawlTable" minHeight="0" prefHeight="110" VBox.vgrow="ALWAYS">
+                    <columnResizePolicy>
+                        <TableView fx:constant="CONSTRAINED_RESIZE_POLICY"/>
+                    </columnResizePolicy>
+                    <columns>
+                        <TableColumn fx:id="signatureCol" text="Signature" prefWidth="200"/>
+                        <TableColumn fx:id="pageCol" text="Page" prefWidth="55" minWidth="45" maxWidth="70"/>
+                        <TableColumn fx:id="progressCol" text="Status" prefWidth="110" minWidth="80" maxWidth="140"/>
+                    </columns>
+                </TableView>
+                <HBox fx:id="clearBox" spacing="10" alignment="CENTER_LEFT">
+                    <Button fx:id="clearButton" text="Clear" onAction="#onClearButton"/>
+                    <Label fx:id="downloadImageLabel" text="" visible="true" style="-fx-text-fill: blue;"/>
+                </HBox>
+            </VBox>
+        </GridPane>
+    </HBox>
 </VBox>
-
-

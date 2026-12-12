@@ -25,15 +25,30 @@ public class AliexScrapperClientApp extends Application {
 
         primaryStage.setTitle("Aliexpress Scraper - version " + VersionUtils.getAppVersionFromResource());
         primaryStage.getIcons().add(new Image(getClass().getResourceAsStream("/image/aliexscrap.png")));
-        primaryStage.setScene(new Scene(root, 500, 700));
-        primaryStage.setResizable(false);
-
+        // Màn hình chính (trái) + Search và Logs (phải): mở vừa nội dung, kéo rộng / hẹp thì chỉ Logs co giãn
+        primaryStage.setScene(new Scene(root));
         primaryStage.show();
+        // Rộng tối thiểu: Logs co từ 570 còn 240 -> vừa laptop 1366
+        double frameW = primaryStage.getWidth() - primaryStage.getScene().getWidth();
+        double frameH = primaryStage.getHeight() - primaryStage.getScene().getHeight();
+        primaryStage.setMinWidth(Math.min(primaryStage.getWidth(), root.minWidth(-1) + frameW));
+        primaryStage.setMinHeight(Math.min(primaryStage.getHeight(), root.minHeight(-1) + frameH));
+        // Màn hình nhỏ hơn cửa sổ: thu cửa sổ lại cho vừa (không nhỏ hơn mức tối thiểu)
+        javafx.geometry.Rectangle2D screen = javafx.stage.Screen.getPrimary().getVisualBounds();
+        if (primaryStage.getWidth() > screen.getWidth()) {
+            primaryStage.setWidth(Math.max(primaryStage.getMinWidth(), screen.getWidth()));
+            primaryStage.setX(screen.getMinX());
+        }
+        if (primaryStage.getHeight() > screen.getHeight()) {
+            primaryStage.setHeight(Math.max(primaryStage.getMinHeight(), screen.getHeight()));
+            primaryStage.setY(screen.getMinY());
+        }
 
         primaryStage.setOnCloseRequest(event -> {
             // Đóng socket connection trước khi thoát
             OldHomePanelController controller = OldHomePanelController.getInstance();
             if (controller != null) {
+                controller.shutdownSearchPanel();
                 controller.closeSocketConnection();
             }
             

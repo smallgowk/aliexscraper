@@ -16,6 +16,8 @@ import static org.junit.jupiter.api.Assertions.*;
 class SearchHelpTest {
 
     private static final File PANEL = new File("src/main/resources/com/phanduy/aliexscrap/SearchProductsPanel.fxml");
+    /** Màn hình chính: cột Cấu hình / Điều khiển, các khối của PANEL được gắn vào đây. */
+    private static final File MAIN = new File("src/main/resources/com/phanduy/aliexscrap/OldHomePanel.fxml");
 
     private static String allHelpText() {
         StringBuilder sb = new StringBuilder();
@@ -44,10 +46,13 @@ class SearchHelpTest {
     /** Mọi nút, ô tick và nhãn ô nhập đang hiện trên màn hình đều phải có trong hướng dẫn. */
     @Test
     void everyVisibleControlOnTheScreenIsExplained() throws Exception {
-        Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(PANEL);
         List<String> names = new ArrayList<>();
-        collect(doc.getDocumentElement(), names);
-        assertTrue(names.size() >= 12, "found " + names);
+        for (File f : new File[]{PANEL, MAIN}) {
+            Document doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(f);
+            collect(doc.getDocumentElement(), names);
+        }
+        assertTrue(names.size() >= 25, "found " + names);
+        assertTrue(names.contains("Cào sản phẩm từ store và từ khóa với chrome extension"), "main screen read: " + names);
 
         String help = allHelpText();
         List<String> missing = new ArrayList<>();
@@ -66,10 +71,11 @@ class SearchHelpTest {
         if (!text.isEmpty()) {
             if (tag.equals("Button") || tag.equals("CheckBox")) {
                 out.add(firstWords(text, 6));
-            } else if (tag.equals("Label") && text.endsWith(":")) {
+            } else if (tag.equals("Label") && text.endsWith(":") || tag.equals("Label") && text.endsWith(": ")) {
+                text = text.trim();
                 out.add(text.substring(0, text.length() - 1)); // nhãn của ô nhập, vd "Từ khóa:"
             } else if (tag.equals("Label") && e.getAttribute("style").contains("bold")) {
-                out.add(text); // tiêu đề khu vực: Input, Output, Search, Fetching Detail, Log
+                out.add(text); // tiêu đề block, vd "Tìm kiếm sản phẩm", "Logs"
             }
         }
         NodeList children = e.getChildNodes();

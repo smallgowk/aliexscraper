@@ -33,6 +33,7 @@ import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.Separator;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.image.Image;
@@ -185,6 +186,7 @@ public class OldHomePanelController {
         // Gán instance hiện tại
         instance = this;
         // Remain request dùng chung với màn hình Search Products
+        mountSearchPanel();
         RemainRequestHub.getInstance().addListener(value -> Platform.runLater(() -> {
             remainRequest.setText("" + value);
             remainRequest.setVisible(true);
@@ -987,6 +989,12 @@ public class OldHomePanelController {
 
     @FXML
     private void onFetchProductIdsFile() {
+        if (isLocalRunning) {
+            CrawlExecutor.shutdownNow();
+            markUnfinishedTasksStopped();
+            exitLocalRunningState("Đã dừng Run Local Product!");
+            return;
+        }
         if (!prepareRunSettings()) {
             return;
         }
@@ -1295,7 +1303,9 @@ public class OldHomePanelController {
      */
     private void refreshFetchButtonState() {
         boolean socketConnected = socketManager != null && socketManager.isConnected();
-        fetchButton.setDisable(!isAppInfoReady || !socketConnected || isLocalRunning || isExternalRunning);
+        // Đang Run Local Product: nút là Stop, luôn bấm được
+        fetchButton.setDisable(!isLocalRunning && (!isAppInfoReady || !socketConnected || isExternalRunning));
+        refreshControlBlocks();
     }
 
     /**
@@ -1303,12 +1313,18 @@ public class OldHomePanelController {
      */
     private void enterLocalRunningState() {
         isLocalRunning = true;
-        startButton.setText(STOP_LABEL);
-        startButton.setDisable(false);
-        fetchButton.setDisable(true);
+        // Dừng bằng chính nút Run Local Product (block chrome extension bị khoá khi block này chạy)
+        fetchButton.setText(STOP_LABEL);
+        fetchButton.setDisable(false);
         syncCache.setDisable(true);
+        refreshControlBlocks();
         statusLabel.setVisible(true);
-        statusLabel.setText("Đang chạy Run Local Product...");
+        statusLabel.setText("Đang chạy Run Local Product..." + (isIgnoreCacheOn() ? " (Ignore Cache: BẬT)" : ""));
+    }
+
+    /** Ô Ignore Cache ở Configs đang tick (đọc được từ mọi thread). */
+    private boolean isIgnoreCacheOn() {
+        return searchPanelController != null && searchPanelController.isIgnoreCache();
     }
 
     private void exitLocalRunningState(String message) {
@@ -1316,6 +1332,7 @@ public class OldHomePanelController {
         isLocalRunning = false;
         localPendingTasks = 0;
         localRunId++; // bỏ qua callback của lần chạy cũ
+        fetchButton.setText(LOCAL_RUN_LABEL);
         startButton.setText(START_LABEL);
         startButton.setDisable(socketManager == null || !socketManager.isConnected());
         refreshFetchButtonState();
@@ -1396,7 +1413,7 @@ public class OldHomePanelController {
      */
     private boolean prepareRunSettings() {
         if (isExternalRunning) {
-            AlertUtil.showError("", "Search Products đang chạy Fetching search data, vui lòng đợi hoặc dừng trước!");
+            AlertUtil.showError("", "Đang lấy thông tin các sản phẩm vừa tìm kiếm, vui lòng đợi hoặc dừng trước!");
             return false;
         }
         String error = validateConfigAndTemplate();
@@ -1467,7 +1484,7 @@ public class OldHomePanelController {
             refreshFetchButtonState();
             syncCache.setDisable(true);
             statusLabel.setVisible(true);
-            statusLabel.setText("Search Products đang chạy Fetching search data...");
+            statusLabel.setText("Đang lấy thông tin các sản phẩm vừa tìm kiếm...");
             return null;
         }
 
@@ -1592,6 +1609,7 @@ public class OldHomePanelController {
             startButton.setText(START_LABEL);
             syncCache.setDisable(true);
             updateSocketStatus();
+            refreshFetchButtonState(); // mở lại các block khác của Bảng điều khiển
             CrawlExecutor.shutdownNow();
             markUnfinishedTasksStopped();
             
@@ -1701,10 +1719,11 @@ public class OldHomePanelController {
             );
             // Run Local Product (file ID) và extension (socket / cache) đều có thể có title + ảnh: đủ thì gọi v3
             crawlThread.setLocalProductInfos(localProductInfos);
+            // Ignore Cache (Configs) áp dụng cho mọi cách lấy sản phẩm: Run, Run Local Product, chrome extension
+            crawlThread.setIgnoreCache(ignoreCache || isIgnoreCacheOn());
             if (isLocalRun) {
                 crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
                 crawlThread.setOutputFileName(outputFileName);
-                crawlThread.setIgnoreCache(ignoreCache);
                 crawlThread.setProductResultListener(productResultListener);
             }
             CrawlExecutor.executeThread(crawlThread, onDone);
@@ -1780,40 +1799,89 @@ public class OldHomePanelController {
         downloadImageLabel.setText("Downloaded Images: " + DownloadManager.getInstance().getTotalComplete());
     }
 
+    /** Phần Search: các khối của nó được gắn vào 3 cột của màn hình này (xem {@link #mountSearchPanel}). */
+    private SearchProductsController searchPanelController;
+    @FXML private VBox searchConfigSlot;
+    @FXML private VBox searchControlSlot;
+    @FXML private VBox fetchControlSlot;
+    @FXML private HBox searchStatusSlot;
+    @FXML private VBox logsSlot;
+    @FXML private VBox ignoreCacheSlot;
+    @FXML private VBox localBlock;
+    @FXML private VBox extensionBlock;
+    @FXML private HBox clearBox;
+    @FXML private VBox configsPanel;
+    @FXML private Separator configsSeparator;
+    @FXML private Button toggleConfigsButton;
+    private static final String HIDE_CONFIGS_LABEL = "Hide Configs";
+    private static final String SHOW_CONFIGS_LABEL = "Show Configs";
+
+    /** Nút Hide Configs / Show Configs: ẩn / hiện cột Configs, cột Logs giãn ra lấp chỗ trống. */
     @FXML
-    private void showSearchProductsPanel() {
-        // Chỉ mở 1 cửa sổ Search Products; mở lại thì đưa cửa sổ đang có lên trước
-        if (searchProductsStage != null && searchProductsStage.isShowing()) {
-            searchProductsStage.toFront();
+    private void onToggleConfigs() {
+        boolean show = !configsPanel.isVisible();
+        configsPanel.setVisible(show);
+        configsPanel.setManaged(show);
+        configsSeparator.setVisible(show);
+        configsSeparator.setManaged(show);
+        toggleConfigsButton.setText(show ? HIDE_CONFIGS_LABEL : SHOW_CONFIGS_LABEL);
+    }
+    private static final String LOCAL_RUN_LABEL = "Run Local Product";
+
+    /**
+     * Bảng điều khiển: block nào đang chạy thì các block còn lại bị khoá (mờ đi), tránh bấm nhầm.
+     * Block đang chạy vẫn bấm được để Stop. Gọi lại mỗi khi một block bắt đầu / dừng.
+     */
+    private void refreshControlBlocks() {
+        if (!Platform.isFxApplicationThread()) {
+            Platform.runLater(this::refreshControlBlocks);
             return;
         }
-        try {
-            FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/phanduy/aliexscrap/SearchProductsPanel.fxml"));
-            Parent root = loader.load();
-            SearchProductsController controller = loader.getController();
-            controller.setLocalFileRunner(localFileRunner);
-
-            Stage stage = new Stage();
-            stage.getIcons().add(new Image(getClass().getResourceAsStream("/image/aliexscrap.png")));
-            stage.setTitle("Search Products");
-            stage.setScene(new Scene(root));
-            // Cột trái (Input / Output / Search / Fetching Detail) + Log bên phải
-            stage.setMinWidth(840);
-            stage.setOnHidden(e -> {
-                controller.shutdown();
-                searchProductsStage = null;
-            });
-            searchProductsStage = stage;
-            stage.show();
-            // Cửa sổ mở ra vừa đúng chiều cao nội dung; không cho thu nhỏ hơn để không che mất nút / dòng trạng thái
-            stage.setMinHeight(stage.getHeight());
-        } catch (IOException e) {
-            e.printStackTrace();
-            AlertUtil.showError("", "Cannot open Search Products: " + e.getMessage());
-        }
+        if (searchPanelController == null || localBlock == null) return;
+        boolean search = searchPanelController.isSearchBusy();
+        boolean fetch = searchPanelController.isFetchBusy() || isExternalRunning;
+        boolean local = isLocalRunning;
+        boolean extension = isRunning;
+        boolean any = search || fetch || local || extension;
+        searchControlSlot.setDisable(any && !search);
+        fetchControlSlot.setDisable(any && !fetch);
+        localBlock.setDisable(any && !local);
+        extensionBlock.setDisable(any && !extension);
+        // Bảng trạng thái (cột Logs) luôn xem được; Clear dừng cả CrawlExecutor nên khoá khi Run đang chạy
+        if (clearBox != null) clearBox.setDisable(fetch);
     }
 
-    private Stage searchProductsStage;
+    /**
+     * Nạp phần Search (SearchProductsPanel.fxml, controller riêng) rồi gắn từng khối của nó vào đúng cột:
+     * cấu hình tìm kiếm vào cột Cấu hình, Search và Fetch vào cột Điều khiển, Logs vào cột phải.
+     */
+    private void mountSearchPanel() {
+        try {
+            FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/phanduy/aliexscrap/SearchProductsPanel.fxml"));
+            loader.load();
+            searchPanelController = loader.getController();
+        } catch (IOException e) {
+            e.printStackTrace();
+            AlertUtil.showError("", "Cannot load Search: " + e.getMessage());
+            return;
+        }
+        // Search nằm ngay trên màn hình này: Fetch bên Search dùng luồng Run Local Product
+        searchPanelController.setLocalFileRunner(localFileRunner);
+        SearchProductsController.Blocks b = searchPanelController.blocks();
+        searchConfigSlot.getChildren().setAll(b.config);
+        searchControlSlot.getChildren().setAll(b.searchControl);
+        fetchControlSlot.getChildren().setAll(b.fetchControl);
+        searchStatusSlot.getChildren().setAll(b.status);
+        logsSlot.getChildren().setAll(b.logs);
+        ignoreCacheSlot.getChildren().setAll(b.ignoreCache);
+        searchPanelController.setBusyListener(this::refreshControlBlocks);
+        searchPanelController.setOtherBlockBusy(() -> isLocalRunning || isRunning);
+    }
+
+    /** Gọi khi tắt app: huỷ / nhớ lượt Search đang chạy, dừng Fetch. */
+    public void shutdownSearchPanel() {
+        if (searchPanelController != null) searchPanelController.shutdown();
+    }
 
     @FXML
     private void showAboutPanel() {

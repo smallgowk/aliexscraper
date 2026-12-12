@@ -34,6 +34,9 @@ import javafx.scene.control.Button;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.VBox;
+import javafx.scene.Node;
 import javafx.scene.control.TextArea;
 import javafx.scene.control.TextField;
 import javafx.stage.DirectoryChooser;
@@ -154,6 +157,16 @@ public class SearchProductsController {
     @FXML private CheckBox fourStarsCheckBox;
     /** Fetching search data: không đọc cache, luôn gọi server (vẫn lưu đè cache). Mặc định tắt, không ghi nhớ. */
     @FXML private CheckBox ignoreCacheCheckBox;
+    /** Bản sao của ô Ignore Cache, đọc được từ thread crawl (socket / executor) của màn hình chính. */
+    private volatile boolean ignoreCacheOn;
+
+    /**
+     * Ô Ignore Cache (Configs, block Lấy thông tin chi tiết sản phẩm): áp dụng cho mọi cách lấy sản phẩm,
+     * gồm nút Run, Run Local Product và chrome extension (Start / Run Extension Cache).
+     */
+    public boolean isIgnoreCache() {
+        return ignoreCacheOn;
+    }
     /** Rewrite description: thư mục chờ (khách thả file vào) và thư mục file đã viết lại xong, trong Output Folder. */
     private static final String REWRITE_INBOX_DIR = "RewriteDescription";
     /** Tạm ẩn Rewrite description (khách chưa dùng): không hiện mục này, không tự bật lại khi mở tool. */
@@ -195,13 +208,71 @@ public class SearchProductsController {
     @FXML private TextArea logArea;
     @FXML private Label socketStatusLabel;
 
+    // Các khối của phần Search, màn hình chính gắn vào các cột của nó (xem SearchProductsPanel.fxml)
+    @FXML private VBox searchConfigBlock;
+    @FXML private VBox searchControlBlock;
+    @FXML private VBox fetchControlBlock;
+    @FXML private HBox searchStatusBox;
+    @FXML private VBox logsBlock;
+
+    /** Các khối của phần Search để màn hình chính gắn vào cột Cấu hình / Điều khiển / Logs. */
+    public static final class Blocks {
+        public final Node config;
+        public final Node searchControl;
+        public final Node fetchControl;
+        public final Node status;
+        public final Node logs;
+        public final Node ignoreCache;
+
+        Blocks(Node config, Node searchControl, Node fetchControl, Node status, Node logs, Node ignoreCache) {
+            this.config = config;
+            this.searchControl = searchControl;
+            this.fetchControl = fetchControl;
+            this.status = status;
+            this.logs = logs;
+            this.ignoreCache = ignoreCache;
+        }
+    }
+
+    /** Màn hình chính nghe để khoá các block khác của Bảng điều khiển (refreshControlBlocks). */
+    private Runnable busyListener;
+    /** Block khác (Run Local Product, chrome extension) đang chạy: không tự chạy tiếp lượt tìm. */
+    private java.util.function.BooleanSupplier otherBlockBusy = () -> false;
+
+    public void setBusyListener(Runnable listener) {
+        this.busyListener = listener;
+    }
+
+    public void setOtherBlockBusy(java.util.function.BooleanSupplier otherBlockBusy) {
+        this.otherBlockBusy = otherBlockBusy;
+    }
+
+    /** Block Tìm kiếm sản phẩm đang chạy (kể cả lúc tải lại lịch sử search gần nhất). */
+    public boolean isSearchBusy() {
+        return running || restoring;
+    }
+
+    /** Block Lấy thông tin các sản phẩm vừa tìm kiếm đang chạy. */
+    public boolean isFetchBusy() {
+        return fetching;
+    }
+
+    private void notifyBusy() {
+        if (busyListener != null) busyListener.run();
+    }
+
+    public Blocks blocks() {
+        return new Blocks(searchConfigBlock, searchControlBlock, fetchControlBlock, searchStatusBox, logsBlock,
+                ignoreCacheCheckBox);
+    }
+
     private final Preferences prefs = Preferences.userNodeForPackage(SearchProductsController.class);
     private final ApiService apiService = ApiClient.getClientNoLog().create(ApiService.class);
     private final String diskSerial = ComputerIdentifier.getDiskSerialNumber().replaceAll(" ", "-");
 
     private static final String SEARCH_LABEL = "Search";
-    private static final String FETCH_LABEL = "Fetch";
-    private static final String FETCH_STOP_LABEL = "Dừng Fetch";
+    private static final String FETCH_LABEL = "Run";
+    private static final String FETCH_STOP_LABEL = "Stop";
 
     private volatile boolean running = false;
     private volatile boolean stopRequested = false;
@@ -272,7 +343,10 @@ public class SearchProductsController {
     private volatile CrawlSession session;
 
     // Theo dõi socket: chỉ cho Start khi socket đã kết nối (để quản lý/đồng bộ remain request)
-    private final SocketManager socketManager = SocketManager.getInstance();
+    // Phần Search được tạo trước màn hình chính (fx:include): phải tạo socket với địa chỉ server thật,
+    // không dùng getInstance() vì nó tạo socket tới localhost và màn hình chính sẽ dùng lại socket đó
+    private final SocketManager socketManager =
+            SocketManager.getInstance(com.phanduy.aliexscrap.api.ApiClient.SOCKET_URL);
     private final SocketManager.SocketCallback socketCallback = new SocketManager.SocketCallback() {
         @Override public void onConnectionEstablished() {
             refreshSocketState();
@@ -298,6 +372,8 @@ public class SearchProductsController {
         searchProgressLabel.setText("");
         fetchProgressLabel.setText("");
         remainRequestLabel.setText("");
+        ignoreCacheOn = ignoreCacheCheckBox.isSelected();
+        ignoreCacheCheckBox.selectedProperty().addListener((obs, o, n) -> ignoreCacheOn = n);
         startStopButton.setText(SEARCH_LABEL);
         fetchDataButton.setText(FETCH_LABEL);
 
@@ -423,7 +499,7 @@ public class SearchProductsController {
     @FXML
     private void onBrowseOutputFolder() {
         DirectoryChooser chooser = new DirectoryChooser();
-        chooser.setTitle("Select Root Output Folder");
+        chooser.setTitle("Select Root Search Folder");
         File current = new File(outputFolderField.getText());
         if (current.isDirectory()) {
             chooser.setInitialDirectory(current);
@@ -754,6 +830,8 @@ public class SearchProductsController {
     private void tryAutoResume() {
         CrawlSession s = session;
         if (!autoResumeEnabled || running || fetching || s == null || s.jobId == null || s.autoResumeBlocked) return;
+        // Block khác đang chạy: đợi lần kiểm tra sau (mỗi 10 phút), mỗi lúc chỉ một block chạy
+        if (otherBlockBusy.getAsBoolean()) return;
         if (!isSocketConnected() || !shouldAutoResume(s)) return;
         launch(() -> doResume(s, true));
     }
@@ -930,7 +1008,7 @@ public class SearchProductsController {
         }
         if (running) return;
         if (localFileRunner == null) {
-            AlertUtil.showError("", "Không kết nối được với màn hình chính, hãy mở lại Search Products!");
+            AlertUtil.showError("", "Không kết nối được với màn hình chính, hãy mở lại app!");
             return;
         }
         if (!isSocketConnected()) {
@@ -1102,7 +1180,7 @@ public class SearchProductsController {
     static String keepInSearchResultsReason(String result, boolean stopRequested, int success, int failed,
                                             int total, boolean quotaEmpty) {
         if (result != null) return result;
-        if (stopRequested) return "đã bấm Dừng Fetch";
+        if (stopRequested) return "đã bấm Stop";
         if (success + failed < total) return "còn " + (total - success - failed) + " sản phẩm chưa chạy tới";
         if (quotaEmpty) return "hết quota request giữa chừng";
         if (success == 0) return "chưa lấy được sản phẩm nào";
@@ -1129,6 +1207,7 @@ public class SearchProductsController {
         ignoreCacheCheckBox.setDisable(isFetching);
         outputFolderField.setDisable(isFetching);
         browseOutputButton.setDisable(isFetching);
+        notifyBusy();
     }
 
     private void launch(Runnable work) {
@@ -1168,6 +1247,7 @@ public class SearchProductsController {
         outputFolderField.setDisable(isRunning);
         browseOutputButton.setDisable(isRunning);
         if (restoring) applyRestoreLock();
+        notifyBusy();
     }
 
     /** Khoá hết nút và ô nhập trong lúc tải lại lịch sử search gần nhất. */
@@ -1178,6 +1258,7 @@ public class SearchProductsController {
                 startStopButton, fetchDataButton, ignoreCacheCheckBox, autoResumeCheckBox}) {
             if (c != null) c.setDisable(true);
         }
+        notifyBusy();
     }
 
     /** FX thread: tải xong lịch sử (hoặc job vẫn đang chạy trên server): trả các nút về đúng trạng thái. */

@@ -84,7 +84,8 @@ public class SocketManager {
         if (instance == null) {
             synchronized (lock) {
                 if (instance == null) {
-                    instance = new SocketManager("ws://localhost:8080/websocket");
+                    // Địa chỉ server thật: ai gọi trước (kể cả phần Search tạo trước màn hình chính) cũng ra đúng socket
+                    instance = new SocketManager(com.phanduy.aliexscrap.api.ApiClient.SOCKET_URL);
                 }
             }
         }

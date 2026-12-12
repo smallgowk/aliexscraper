@@ -3,85 +3,101 @@
 <?import javafx.geometry.Insets?>
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
-<!-- Trái: các khu vực Input / Output / Search / Fetching Detail, dưới cùng là thông báo chung.
-     Phải: Log, cao bằng cả cửa sổ. -->
-<HBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1"
-      fx:controller="com.phanduy.aliexscrap.SearchProductsController"
-      spacing="12" prefWidth="1100.0">
-    <padding>
-        <Insets top="10" right="10" bottom="10" left="10"/>
-    </padding>
+<!-- Các khối của phần Search. VBox gốc không hiện ra: màn hình chính (OldHomePanelController.mountSearchPanel)
+     gắn từng khối vào đúng cột của nó:
+     - searchConfigBlock  -> Configs (trái), block "Tìm kiếm sản phẩm" (kèm ô Tự chạy tiếp)
+     - ignoreCacheCheckBox -> Configs, cuối block "Lấy thông tin chi tiết sản phẩm"
+     - searchControlBlock -> Bảng điều khiển (giữa), block "Tìm kiếm sản phẩm"
+     - fetchControlBlock  -> cột Điều khiển (giữa), block "Lấy thông tin các sản phẩm vừa tìm kiếm"
+     - searchStatusBox    -> dòng thông báo chung cuối cột Điều khiển
+     - logsBlock          -> cột Logs (phải) -->
+<VBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1"
+      fx:controller="com.phanduy.aliexscrap.SearchProductsController">
 
-    <!-- Cột trái: các khu vực, dưới cùng là thông báo chung. Rộng cố định (kéo hẹp cửa sổ thì chỉ Log co lại,
-         chữ không xuống dòng); cửa sổ mở ra vừa đúng chiều cao cột này. -->
-    <VBox spacing="10" minWidth="500" prefWidth="500" maxWidth="500">
-
-        <!-- Input -->
-        <HBox spacing="20" alignment="CENTER_LEFT">
-            <Label text="Input" style="-fx-font-weight: bold;"/>
-            <Separator HBox.hgrow="ALWAYS"/>
-            <!-- Hướng dẫn sử dụng màn hình (SearchHelp): luôn bấm được, kể cả khi đang chạy -->
-            <Button fx:id="helpButton" text="? Hướng dẫn" onAction="#onHelp"/>
-        </HBox>
+    <!-- Cột Cấu hình: thị trường, bộ lọc và nơi lưu kết quả (Từ khóa nằm ở block Tìm kiếm sản phẩm) -->
+    <VBox fx:id="searchConfigBlock" spacing="10">
         <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Từ khóa:" minWidth="125"/>
-            <TextField fx:id="keywordField" HBox.hgrow="ALWAYS" promptText="Từ khóa tìm kiếm"/>
-        </HBox>
-        <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Thị trường:" minWidth="125"/>
-            <ComboBox fx:id="regionCombo" prefWidth="100"/>
-        </HBox>
-        <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Delivery &amp; service:" minWidth="125"/>
-            <CheckBox fx:id="choiceCheckBox" text="Choice"/>
-        </HBox>
-        <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Quality &amp; trust:" minWidth="125"/>
-            <CheckBox fx:id="fourStarsCheckBox" text="★★★★ &amp; up"/>
-        </HBox>
-
-        <!-- Output -->
-        <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Output" style="-fx-font-weight: bold;"/>
+            <Label text="Tìm kiếm sản phẩm" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
             <Separator HBox.hgrow="ALWAYS"/>
         </HBox>
-        <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Root Output Folder:" minWidth="125"/>
-            <TextField fx:id="outputFolderField" HBox.hgrow="ALWAYS"/>
-            <Button fx:id="browseOutputButton" text="Browse..." onAction="#onBrowseOutputFolder"/>
-            <Button fx:id="openOutputButton" text="Open" onAction="#onOpenOutputFolder"/>
-        </HBox>
-        <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
+        <!-- Nội dung block lùi vào 20px -->
+        <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Thị trường:" minWidth="125"/>
+                <ComboBox fx:id="regionCombo" prefWidth="100"/>
+            </HBox>
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Delivery &amp; service:" minWidth="125"/>
+                <CheckBox fx:id="choiceCheckBox" text="Choice"/>
+            </HBox>
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Quality &amp; trust:" minWidth="125"/>
+                <CheckBox fx:id="fourStarsCheckBox" text="★★★★ &amp; up"/>
+            </HBox>
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Root Search Folder:" minWidth="125"/>
+                <TextField fx:id="outputFolderField" HBox.hgrow="ALWAYS"/>
+                <Button fx:id="browseOutputButton" text="Browse..." onAction="#onBrowseOutputFolder"/>
+                <Button fx:id="openOutputButton" text="Open" onAction="#onOpenOutputFolder"/>
+            </HBox>
+            <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
+            <CheckBox fx:id="autoResumeCheckBox" wrapText="true" minHeight="-Infinity"
+                      text="Tự chạy tiếp lượt tìm đang dừng khi sang ngày mới có quota (kể cả khi tắt app rồi mở lại)"/>
+        </VBox>
+    </VBox>
 
-        <!-- Search -->
+    <!-- Cột Điều khiển: Search -->
+    <VBox fx:id="searchControlBlock" spacing="10">
         <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Tìm kiếm sản phẩm" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
+            <Separator HBox.hgrow="ALWAYS"/>
+        </HBox>
+        <!-- Chú thích dưới tiêu đề block, không lùi vào như nội dung block -->
+        <Label styleClass="block-note" style="-fx-font-size: 11px; -fx-text-fill: #6b6b6b;" wrapText="true"
+               minHeight="-Infinity" text="File output nằm ở {Root Search Folder}\{SearchResults và SearchResultAd}">
             <VBox.margin>
-                <Insets top="6"/>
+                <Insets top="-6"/>
             </VBox.margin>
-            <Label text="Search" style="-fx-font-weight: bold;"/>
-            <Separator HBox.hgrow="ALWAYS"/>
-        </HBox>
-        <CheckBox fx:id="autoResumeCheckBox" wrapText="true" minHeight="-Infinity"
-                  text="Tự chạy tiếp lượt tìm đang dừng khi sang ngày mới có quota (kể cả khi tắt app rồi mở lại)"/>
-        <!-- Trạng thái ngang hàng nút, không có trạng thái thì đỡ trống -->
-        <HBox spacing="12" alignment="CENTER_LEFT">
-            <Button fx:id="startStopButton" text="Search" prefWidth="120" minWidth="120" onAction="#onStartStop"/>
-            <Label fx:id="searchProgressLabel" style="-fx-font-weight: bold;" minWidth="0" HBox.hgrow="ALWAYS"/>
-        </HBox>
+        </Label>
+        <!-- Nội dung block lùi vào 20px -->
+        <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+            <!-- Từ khóa nằm cùng nút Search: đổi từ khóa là việc làm mỗi lần tìm, không phải cấu hình -->
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Từ khóa:" minWidth="-Infinity"/>
+                <TextField fx:id="keywordField" HBox.hgrow="ALWAYS" promptText="Từ khóa tìm kiếm"/>
+            </HBox>
+            <!-- Trạng thái ngang hàng nút, không có trạng thái thì đỡ trống -->
+            <HBox spacing="12" alignment="CENTER_LEFT">
+                <Button fx:id="startStopButton" text="Search" prefWidth="90" minWidth="90" onAction="#onStartStop"/>
+                <!-- Cột Bảng điều khiển hẹp: tiến độ dài thì xuống dòng -->
+                <Label fx:id="searchProgressLabel" style="-fx-font-weight: bold;" wrapText="true" minWidth="0"
+                       minHeight="-Infinity" HBox.hgrow="ALWAYS"/>
+            </HBox>
+        </VBox>
+    </VBox>
 
-        <!-- Fetching Detail -->
+    <!-- Cột Điều khiển: lấy đủ dữ liệu các sản phẩm vừa tìm (Fetch) -->
+    <VBox fx:id="fetchControlBlock" spacing="10">
         <HBox spacing="10" alignment="CENTER_LEFT">
-            <VBox.margin>
-                <Insets top="6"/>
-            </VBox.margin>
-            <Label text="Fetching Detail" style="-fx-font-weight: bold;"/>
+            <Label text="Lấy thông tin các sản phẩm vừa tìm kiếm" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
             <Separator HBox.hgrow="ALWAYS"/>
         </HBox>
-        <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
-        <HBox spacing="12" alignment="CENTER_LEFT">
-            <Button fx:id="fetchDataButton" text="Fetch" prefWidth="120" minWidth="120" onAction="#onFetchSearchData"/>
-            <Label fx:id="fetchProgressLabel" style="-fx-font-weight: bold;" minWidth="0" HBox.hgrow="ALWAYS"/>
-        </HBox>
+        <!-- Chú thích dưới tiêu đề block, không lùi vào như nội dung block -->
+        <Label styleClass="block-note" style="-fx-font-size: 11px; -fx-text-fill: #6b6b6b;" wrapText="true"
+               minHeight="-Infinity" text="File output nằm ở {Root Search Folder}\SearchProducts">
+            <VBox.margin>
+                <Insets top="-6"/>
+            </VBox.margin>
+        </Label>
+        <!-- Nội dung block lùi vào 20px -->
+        <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+            <HBox spacing="12" alignment="CENTER_LEFT">
+                <Button fx:id="fetchDataButton" text="Run" prefWidth="90" minWidth="90" onAction="#onFetchSearchData"/>
+                <Label fx:id="fetchProgressLabel" style="-fx-font-weight: bold;" wrapText="true" minWidth="0"
+                       minHeight="-Infinity" HBox.hgrow="ALWAYS"/>
+            </HBox>
+        </VBox>
+
 
         <!-- Rewrite description (Claude Code của khách): tạm ẩn, khách chưa dùng.
              Bật lại: bỏ visible/managed="false" và đặt SearchProductsController.REWRITE_FEATURE_ENABLED = true. -->
@@ -101,25 +117,30 @@
             <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
                    text="Thả file sản phẩm (.xlsx) vào Output Folder\RewriteDescription: tool tạo description mới cho từng sản phẩm từ thông tin sản phẩm (tên, danh mục, các biến thể...) bằng Claude Code trên máy (tài khoản Claude đã đăng nhập), ghi vào cột Product Description của mọi dòng biến thể, rồi chuyển file sang Output Folder\RewriteDescriptionDone. Cần cài Claude Code và đăng nhập trước. Mỗi sản phẩm (dù nhiều biến thể) là 1 lần gọi Claude, tính vào lượt dùng của tài khoản."/>
         </VBox>
-
-        <!-- Thông báo chung: luôn ở cuối cột trái (cửa sổ kéo cao thì khoảng trống nằm phía trên) -->
-        <Region VBox.vgrow="ALWAYS"/>
-        <Separator/>
-        <!-- Cùng một hàng: cảnh báo socket hiện / ẩn không làm cột cao thêm -->
-        <HBox spacing="16" alignment="CENTER_LEFT">
-            <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue; -fx-font-weight: bold;"/>
-            <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false"/>
-        </HBox>
     </VBox>
 
-    <Separator orientation="VERTICAL"/>
+    <!-- Configs, cuối block "Lấy thông tin chi tiết sản phẩm" (chỉ áp dụng cho nút Run lấy thông tin các sản phẩm
+         vừa tìm kiếm) -->
+    <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
 
-    <!-- Logs: cao bằng cả cột trái -->
-    <VBox spacing="6" minWidth="280" HBox.hgrow="ALWAYS">
+    <!-- Thông báo chung của phần Search (cảnh báo socket), cùng hàng với "Remain requests" -->
+    <HBox fx:id="searchStatusBox" spacing="16" alignment="CENTER_LEFT">
+        <!-- Ẩn: màn hình chính đã hiện "Remain requests", không lặp lại -->
+        <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue; -fx-font-weight: bold;"
+               visible="false" managed="false"/>
+        <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false" wrapText="true"
+               minWidth="0" minHeight="-Infinity"/>
+    </HBox>
+
+    <!-- Cột Logs: cao bằng cả cửa sổ -->
+    <VBox fx:id="logsBlock" spacing="6" VBox.vgrow="ALWAYS">
+        <!-- Title lớn như Configs / Bảng điều khiển -->
         <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Logs" style="-fx-font-weight: bold;"/>
-            <Separator HBox.hgrow="ALWAYS"/>
+            <Label text="Logs" style="-fx-font-weight: bold; -fx-font-size: 18px;"/>
+            <Region HBox.hgrow="ALWAYS"/>
+            <!-- Hướng dẫn sử dụng màn hình (SearchHelp): luôn bấm được, kể cả khi đang chạy -->
+            <Button fx:id="helpButton" text="? Hướng dẫn" onAction="#onHelp"/>
         </HBox>
         <TextArea fx:id="logArea" editable="false" wrapText="true" VBox.vgrow="ALWAYS"/>
     </VBox>
-</HBox>
+</VBox>

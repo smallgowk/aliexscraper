@@ -144,8 +144,8 @@ class SearchSessionResumeTest {
     void fetch_movesFileOnlyWhenEveryIdRan() {
         // chạy hết 60 id, có lỗi lẻ: chuyển sang SearchResultFetched
         assertNull(SearchProductsController.keepInSearchResultsReason(null, false, 58, 2, 60, false));
-        // bấm Dừng Fetch: giữ lại, kể cả khi runner báo xong
-        assertEquals("đã bấm Dừng Fetch",
+        // bấm Stop: giữ lại, kể cả khi runner báo xong
+        assertEquals("đã bấm Stop",
                 SearchProductsController.keepInSearchResultsReason(null, true, 60, 0, 60, false));
         // runner báo xong nhưng còn id chưa chạy tới (vd: luồng crawl thoát giữa chừng)
         assertEquals("còn 25 sản phẩm chưa chạy tới",

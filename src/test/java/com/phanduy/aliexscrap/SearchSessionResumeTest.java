@@ -102,4 +102,65 @@ class SearchSessionResumeTest {
         assertFalse(SearchProductsController.shouldAutoResume(paused("DONE", null, true)));
         assertFalse(SearchProductsController.shouldAutoResume(paused("RUNNING", null, false)));
     }
+
+    @Test
+    void reopen_stoppedAndAllItemsRead_isNotSweptAgain() {
+        SearchProductsController.CrawlSession s = new SearchProductsController.CrawlSession();
+        s.lastStatus = "CANCELLED";
+        s.itemCount = 2;
+        accept(s, "1", false);
+        assertFalse(SearchProductsController.isStoppedAndSaved(s), "one item not read yet");
+        accept(s, "2", true);
+        assertTrue(SearchProductsController.isStoppedAndSaved(s));
+
+        s.closedByApp = true; // app closed while running: still watch the job
+        assertFalse(SearchProductsController.isStoppedAndSaved(s));
+        s.closedByApp = false;
+        s.lastStatus = "RUNNING";
+        assertFalse(SearchProductsController.isStoppedAndSaved(s));
+        s.lastStatus = "PAUSED";
+        assertTrue(SearchProductsController.isStoppedAndSaved(s));
+    }
+
+    @Test
+    void reopen_messagesSayItIsTheLastSearchAndWhatHappensNext() {
+        SearchProductsController.CrawlSession s = new SearchProductsController.CrawlSession();
+        s.keyword = "iphone";
+        s.regionOption = "US";
+        s.choiceOnly = true;
+        s.lastStatus = "CANCELLED";
+        s.itemCount = 2;
+        accept(s, "1", false);
+        assertEquals("Đã tải lại lịch sử search gần nhất: từ khóa \"iphone\" (thị trường US, lọc: Choice),"
+                + " tìm được 2 sản phẩm, đã ghi 0 id vào 0 file.", SearchProductsController.restoredIntro(s));
+        assertTrue(SearchProductsController.restoredNextStep(s).contains("còn 1 sản phẩm chưa ghi"));
+        accept(s, "2", false);
+        assertTrue(SearchProductsController.restoredNextStep(s).contains("KHÔNG tự tìm tiếp"));
+        s.closedByApp = true;
+        assertTrue(SearchProductsController.restoredNextStep(s).contains("app bị tắt khi lượt tìm này đang chạy"));
+    }
+
+    @Test
+    void fetch_movesFileOnlyWhenEveryIdRan() {
+        // chạy hết 60 id, có lỗi lẻ: chuyển sang SearchResultFetched
+        assertNull(SearchProductsController.keepInSearchResultsReason(null, false, 58, 2, 60, false));
+        // bấm Dừng Fetch: giữ lại, kể cả khi runner báo xong
+        assertEquals("đã bấm Dừng Fetch",
+                SearchProductsController.keepInSearchResultsReason(null, true, 60, 0, 60, false));
+        // runner báo xong nhưng còn id chưa chạy tới (vd: luồng crawl thoát giữa chừng)
+        assertEquals("còn 25 sản phẩm chưa chạy tới",
+                SearchProductsController.keepInSearchResultsReason(null, false, 30, 5, 60, false));
+        // hết quota giữa chừng: các id lỗi có thể chỉ vì hết quota
+        assertNotNull(SearchProductsController.keepInSearchResultsReason(null, false, 40, 20, 60, true));
+        // chưa lấy được sản phẩm nào
+        assertNotNull(SearchProductsController.keepInSearchResultsReason(null, false, 0, 60, 60, false));
+        // runner báo lỗi / đã dừng
+        assertEquals("đã dừng", SearchProductsController.keepInSearchResultsReason("đã dừng", false, 60, 0, 60, false));
+    }
+
+    @Test
+    void fetch_logsIgnoreCacheSettingBothWays() {
+        assertTrue(SearchProductsController.ignoreCacheText(true).startsWith("Ignore Cache: BẬT"));
+        assertTrue(SearchProductsController.ignoreCacheText(false).startsWith("Ignore Cache: TẮT"));
+    }
 }

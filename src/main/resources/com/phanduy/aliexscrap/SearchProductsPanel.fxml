@@ -3,98 +3,123 @@
 <?import javafx.geometry.Insets?>
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
-<VBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1"
+<!-- Trái: các khu vực Input / Output / Search / Fetching Detail, dưới cùng là thông báo chung.
+     Phải: Log, cao bằng cả cửa sổ. -->
+<HBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1"
       fx:controller="com.phanduy.aliexscrap.SearchProductsController"
-      spacing="10" prefWidth="600.0" prefHeight="700.0">
+      spacing="12" prefWidth="1100.0">
     <padding>
         <Insets top="10" right="10" bottom="10" left="10"/>
     </padding>
 
-    <!-- Input -->
-    <HBox spacing="20" alignment="CENTER_LEFT">
-        <Label text="Input" style="-fx-font-weight: bold;"/>
-        <Separator HBox.hgrow="ALWAYS"/>
-    </HBox>
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Từ khóa:" minWidth="110"/>
-        <TextField fx:id="keywordField" HBox.hgrow="ALWAYS" promptText="Từ khóa tìm kiếm"/>
-    </HBox>
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Thị trường:" minWidth="110"/>
-        <ComboBox fx:id="regionCombo" prefWidth="100"/>
-    </HBox>
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Delivery &amp; service:" minWidth="110"/>
-        <CheckBox fx:id="choiceCheckBox" text="Choice"/>
-    </HBox>
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Quality &amp; trust:" minWidth="110"/>
-        <CheckBox fx:id="fourStarsCheckBox" text="★★★★ &amp; up"/>
-    </HBox>
-    <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-           text="★★★★ &amp; up: bỏ sản phẩm được đánh giá dưới 4 sao (sản phẩm chưa có đánh giá vẫn giữ, giống web), lọc ngay khi Search (không tốn thêm request). Choice: chỉ giữ hàng Choice, lọc ngay khi Search (không tốn thêm request), chỉ hỗ trợ thị trường US. Fetching search data không lọc lại."/>
-    <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-           text="Tool tự chia từ khóa thành nhiều nhóm tìm kiếm nhỏ để lấy được nhiều sản phẩm nhất, và tự dừng khi hết số request trong ngày."/>
+    <!-- Cột trái: các khu vực, dưới cùng là thông báo chung. Rộng cố định (kéo hẹp cửa sổ thì chỉ Log co lại,
+         chữ không xuống dòng); cửa sổ mở ra vừa đúng chiều cao cột này. -->
+    <VBox spacing="10" minWidth="500" prefWidth="500" maxWidth="500">
 
-    <!-- Output -->
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Output" style="-fx-font-weight: bold;"/>
-        <Separator HBox.hgrow="ALWAYS"/>
-    </HBox>
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Output Folder:" minWidth="110"/>
-        <TextField fx:id="outputFolderField" HBox.hgrow="ALWAYS"/>
-        <Button fx:id="browseOutputButton" text="Browse..." onAction="#onBrowseOutputFolder"/>
-        <Button text="Open" onAction="#onOpenOutputFolder"/>
-    </HBox>
-    <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
-    <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-           text="Search: lưu các file ID tìm được vào Output Folder\SearchResults. Fetching search data: lấy dữ liệu đầy đủ cho từng file trong SearchResults (giống Run Local Product, dùng Config file và Amazon template ở màn hình chính), lưu vào Output Folder\SearchProducts; file search đã chạy xong được chuyển sang Output Folder\SearchResultFetched để lần sau không chạy lại. Các thư mục này được tự tạo nếu chưa có. Sản phẩm đã lấy được lưu cache nên chạy lại không tốn thêm request. Ignore Cache: khi Fetching, luôn gọi server cho từng sản phẩm (không dùng cache, tốn request), kết quả thành công được lưu đè vào cache; gọi lỗi thì giữ cache cũ."/>
-
-    <Separator>
-        <VBox.margin>
-            <Insets top="5"/>
-        </VBox.margin>
-    </Separator>
-
-    <VBox alignment="CENTER" spacing="4">
-        <HBox spacing="10" alignment="CENTER">
-            <Button fx:id="startStopButton" text="Search" prefWidth="120" onAction="#onStartStop"/>
-            <Button fx:id="resumeButton" text="Chạy tiếp" prefWidth="120" onAction="#onResume"
-                    visible="false" managed="false"/>
-            <Button fx:id="fetchDataButton" text="Fetching search data" prefWidth="160" onAction="#onFetchSearchData"/>
-            <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
+        <!-- Input -->
+        <HBox spacing="20" alignment="CENTER_LEFT">
+            <Label text="Input" style="-fx-font-weight: bold;"/>
+            <Separator HBox.hgrow="ALWAYS"/>
+            <!-- Hướng dẫn sử dụng màn hình (SearchHelp): luôn bấm được, kể cả khi đang chạy -->
+            <Button fx:id="helpButton" text="? Hướng dẫn" onAction="#onHelp"/>
         </HBox>
-        <CheckBox fx:id="autoResumeCheckBox"
-                  text="Tự chạy tiếp lượt tìm đang dừng khi sang ngày mới có quota (kể cả khi tắt app rồi mở lại)"/>
-        <Label fx:id="progressLabel" style="-fx-font-weight: bold;" wrapText="true"/>
-        <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue;"/>
-        <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false"/>
-    </VBox>
-
-    <!-- Rewrite description (Claude Code của khách): tạm ẩn, khách chưa dùng.
-         Bật lại: bỏ visible/managed="false" và đặt SearchProductsController.REWRITE_FEATURE_ENABLED = true. -->
-    <VBox fx:id="rewriteSection" spacing="10" visible="false" managed="false">
         <HBox spacing="10" alignment="CENTER_LEFT">
-            <Label text="Rewrite description" style="-fx-font-weight: bold;"/>
+            <Label text="Từ khóa:" minWidth="125"/>
+            <TextField fx:id="keywordField" HBox.hgrow="ALWAYS" promptText="Từ khóa tìm kiếm"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Thị trường:" minWidth="125"/>
+            <ComboBox fx:id="regionCombo" prefWidth="100"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Delivery &amp; service:" minWidth="125"/>
+            <CheckBox fx:id="choiceCheckBox" text="Choice"/>
+        </HBox>
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Quality &amp; trust:" minWidth="125"/>
+            <CheckBox fx:id="fourStarsCheckBox" text="★★★★ &amp; up"/>
+        </HBox>
+
+        <!-- Output -->
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Output" style="-fx-font-weight: bold;"/>
             <Separator HBox.hgrow="ALWAYS"/>
         </HBox>
         <HBox spacing="10" alignment="CENTER_LEFT">
-            <CheckBox fx:id="autoRewriteCheckBox" text="Tự viết lại description (Claude Code)" onAction="#onToggleAutoRewrite"/>
-            <Button text="Sửa prompt..." onAction="#onEditRewritePrompt"/>
-            <Button text="Mở thư mục chờ" onAction="#onOpenRewriteFolder"/>
-            <Label text="Model:"/>
-            <ComboBox fx:id="rewriteModelCombo" editable="true" prefWidth="150"/>
+            <Label text="Root Output Folder:" minWidth="125"/>
+            <TextField fx:id="outputFolderField" HBox.hgrow="ALWAYS"/>
+            <Button fx:id="browseOutputButton" text="Browse..." onAction="#onBrowseOutputFolder"/>
+            <Button fx:id="openOutputButton" text="Open" onAction="#onOpenOutputFolder"/>
         </HBox>
-        <Label fx:id="rewriteStatusLabel" wrapText="true"/>
-        <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
-               text="Thả file sản phẩm (.xlsx) vào Output Folder\RewriteDescription: tool tạo description mới cho từng sản phẩm từ thông tin sản phẩm (tên, danh mục, các biến thể...) bằng Claude Code trên máy (tài khoản Claude đã đăng nhập), ghi vào cột Product Description của mọi dòng biến thể, rồi chuyển file sang Output Folder\RewriteDescriptionDone. Cần cài Claude Code và đăng nhập trước. Mỗi sản phẩm (dù nhiều biến thể) là 1 lần gọi Claude, tính vào lượt dùng của tài khoản."/>
+        <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
+
+        <!-- Search -->
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <VBox.margin>
+                <Insets top="6"/>
+            </VBox.margin>
+            <Label text="Search" style="-fx-font-weight: bold;"/>
+            <Separator HBox.hgrow="ALWAYS"/>
+        </HBox>
+        <CheckBox fx:id="autoResumeCheckBox" wrapText="true" minHeight="-Infinity"
+                  text="Tự chạy tiếp lượt tìm đang dừng khi sang ngày mới có quota (kể cả khi tắt app rồi mở lại)"/>
+        <!-- Trạng thái ngang hàng nút, không có trạng thái thì đỡ trống -->
+        <HBox spacing="12" alignment="CENTER_LEFT">
+            <Button fx:id="startStopButton" text="Search" prefWidth="120" minWidth="120" onAction="#onStartStop"/>
+            <Label fx:id="searchProgressLabel" style="-fx-font-weight: bold;" minWidth="0" HBox.hgrow="ALWAYS"/>
+        </HBox>
+
+        <!-- Fetching Detail -->
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <VBox.margin>
+                <Insets top="6"/>
+            </VBox.margin>
+            <Label text="Fetching Detail" style="-fx-font-weight: bold;"/>
+            <Separator HBox.hgrow="ALWAYS"/>
+        </HBox>
+        <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
+        <HBox spacing="12" alignment="CENTER_LEFT">
+            <Button fx:id="fetchDataButton" text="Fetch" prefWidth="120" minWidth="120" onAction="#onFetchSearchData"/>
+            <Label fx:id="fetchProgressLabel" style="-fx-font-weight: bold;" minWidth="0" HBox.hgrow="ALWAYS"/>
+        </HBox>
+
+        <!-- Rewrite description (Claude Code của khách): tạm ẩn, khách chưa dùng.
+             Bật lại: bỏ visible/managed="false" và đặt SearchProductsController.REWRITE_FEATURE_ENABLED = true. -->
+        <VBox fx:id="rewriteSection" spacing="10" visible="false" managed="false">
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Rewrite description" style="-fx-font-weight: bold;"/>
+                <Separator HBox.hgrow="ALWAYS"/>
+            </HBox>
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <CheckBox fx:id="autoRewriteCheckBox" text="Tự viết lại description (Claude Code)" onAction="#onToggleAutoRewrite"/>
+                <Button text="Sửa prompt..." onAction="#onEditRewritePrompt"/>
+                <Button text="Mở thư mục chờ" onAction="#onOpenRewriteFolder"/>
+                <Label text="Model:"/>
+                <ComboBox fx:id="rewriteModelCombo" editable="true" prefWidth="150"/>
+            </HBox>
+            <Label fx:id="rewriteStatusLabel" wrapText="true"/>
+            <Label wrapText="true" style="-fx-text-fill: gray; -fx-font-size: 11px;"
+                   text="Thả file sản phẩm (.xlsx) vào Output Folder\RewriteDescription: tool tạo description mới cho từng sản phẩm từ thông tin sản phẩm (tên, danh mục, các biến thể...) bằng Claude Code trên máy (tài khoản Claude đã đăng nhập), ghi vào cột Product Description của mọi dòng biến thể, rồi chuyển file sang Output Folder\RewriteDescriptionDone. Cần cài Claude Code và đăng nhập trước. Mỗi sản phẩm (dù nhiều biến thể) là 1 lần gọi Claude, tính vào lượt dùng của tài khoản."/>
+        </VBox>
+
+        <!-- Thông báo chung: luôn ở cuối cột trái (cửa sổ kéo cao thì khoảng trống nằm phía trên) -->
+        <Region VBox.vgrow="ALWAYS"/>
+        <Separator/>
+        <!-- Cùng một hàng: cảnh báo socket hiện / ẩn không làm cột cao thêm -->
+        <HBox spacing="16" alignment="CENTER_LEFT">
+            <Label fx:id="remainRequestLabel" style="-fx-text-fill: blue; -fx-font-weight: bold;"/>
+            <Label fx:id="socketStatusLabel" style="-fx-text-fill: orange;" visible="false" managed="false"/>
+        </HBox>
     </VBox>
 
-    <!-- Log -->
-    <HBox spacing="10" alignment="CENTER_LEFT">
-        <Label text="Log" style="-fx-font-weight: bold;"/>
-        <Separator HBox.hgrow="ALWAYS"/>
-    </HBox>
-    <TextArea fx:id="logArea" editable="false" wrapText="true" VBox.vgrow="ALWAYS"/>
-</VBox>
+    <Separator orientation="VERTICAL"/>
+
+    <!-- Logs: cao bằng cả cột trái -->
+    <VBox spacing="6" minWidth="280" HBox.hgrow="ALWAYS">
+        <HBox spacing="10" alignment="CENTER_LEFT">
+            <Label text="Logs" style="-fx-font-weight: bold;"/>
+            <Separator HBox.hgrow="ALWAYS"/>
+        </HBox>
+        <TextArea fx:id="logArea" editable="false" wrapText="true" VBox.vgrow="ALWAYS"/>
+    </VBox>
+</HBox>

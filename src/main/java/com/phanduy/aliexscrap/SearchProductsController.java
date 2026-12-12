@@ -93,14 +93,22 @@ public class SearchProductsController {
     private static final int PARALLELISM = 3;
     // Đếm lại số file trong Output Folder\SearchResults mỗi 2 giây (kể cả khi không chạy)
     private static final double RESULTS_COUNT_REFRESH_SECONDS = 2;
+    // Chỉ có một cách chạy tiếp lượt tìm đang dừng: bấm Search, tool hỏi "Chạy tiếp" hay "Tìm lại từ đầu".
+    static final String HOW_TO_CONTINUE = "bấm Search (giữ nguyên từ khóa và bộ lọc) rồi chọn \"Chạy tiếp\"";
     private static final long POLL_INTERVAL_MS = 4000;     // tài liệu: poll mỗi 3–5 giây
+    // Sau khi bấm Stop (đã gửi cancel): server chỉ chuyển sang CANCELLED khi các trang Rapid đang lấy xong
+    // (vài giây), nên vẫn hỏi status nhưng thưa (1 giây/lần), và thôi theo dõi sau 60 giây.
+    static final long STOP_POLL_INTERVAL_MS = 1000;
+    static final long STOP_WAIT_LIMIT_MS = 60_000;
     private static final int MAX_STATUS_FAILS = 5;
     // Lấy items trong lúc job chạy: mỗi lần poll đọc lại từ trước vị trí đã đọc ITEMS_TAIL_MARGIN item đến hết
     // (bỏ trùng theo itemId), vì các luồng ghi song song có thể chèn item vào cuối lệch thứ tự một chút.
     // Đủ 60 id là ghi file ngay. Khi job dừng sẽ quét lại toàn bộ để không sót.
     private static final int ITEMS_PAGE_SIZE = 200;
     private static final int ITEMS_TAIL_MARGIN = 100;
-    private static final int SWEEP_PAGE_SIZE = 1000;
+    // Quét lại toàn bộ khi job dừng. Không để trang quá lớn: server (nginx) cắt response trên ~170 KB
+    // (khoảng 300 sản phẩm), client báo "unexpected end of stream" và không bao giờ lấy được kết quả.
+    private static final int SWEEP_PAGE_SIZE = 200;
 
     private static final String STATUS_RUNNING = "RUNNING";
     private static final String STATUS_PAUSED = "PAUSED";
@@ -168,8 +176,9 @@ public class SearchProductsController {
     private final Map<String, Long> rewriteSkipped = new ConcurrentHashMap<>();
     @FXML private TextField outputFolderField;
     @FXML private Button browseOutputButton;
+    @FXML private Button openOutputButton;
+    @FXML private Button helpButton;
     @FXML private Button startStopButton;
-    @FXML private Button resumeButton;
     /** Tự chạy tiếp lượt tìm đang dừng khi có quota ngày mới / khi mở lại app. Mặc định bật, ghi nhớ. */
     @FXML private CheckBox autoResumeCheckBox;
     private volatile boolean autoResumeEnabled = true;
@@ -177,7 +186,8 @@ public class SearchProductsController {
     private final SearchSessionStore sessionStore = SearchSessionStore.defaultStore();
     private volatile boolean persistErrorLogged = false;
     @FXML private Button fetchDataButton;
-    @FXML private Label progressLabel;
+    @FXML private Label searchProgressLabel;   // tiến độ Search (khu vực Search)
+    @FXML private Label fetchProgressLabel;    // tiến độ Fetch (khu vực Fetching Detail)
     @FXML private Label remainRequestLabel;
     @FXML private Label searchResultsCountLabel;
 
@@ -190,11 +200,16 @@ public class SearchProductsController {
     private final String diskSerial = ComputerIdentifier.getDiskSerialNumber().replaceAll(" ", "-");
 
     private static final String SEARCH_LABEL = "Search";
-    private static final String FETCH_LABEL = "Fetching search data";
-    private static final String FETCH_STOP_LABEL = "Dừng fetching";
+    private static final String FETCH_LABEL = "Fetch";
+    private static final String FETCH_STOP_LABEL = "Dừng Fetch";
 
     private volatile boolean running = false;
     private volatile boolean stopRequested = false;
+    /**
+     * Đang tải lại lịch sử search gần nhất lúc mở màn hình: khoá mọi nút / ô nhập để không thao tác lẫn.
+     * Chỉ đọc / ghi trên FX thread (luồng search báo xong qua Platform.runLater).
+     */
+    private boolean restoring = false;
     private Thread searchThread;
 
     // "Fetching search data": chạy từng file trong thư mục Kết quả search qua luồng Run Local Product (màn hình chính).
@@ -280,7 +295,8 @@ public class SearchProductsController {
         outputFolderField.setText(prefs.get("searchOutputFolder", ""));
         choiceCheckBox.setSelected(prefs.getBoolean("searchChoiceOnly", false));
         fourStarsCheckBox.setSelected(prefs.getBoolean("searchFourStarsUp", false));
-        progressLabel.setText("");
+        searchProgressLabel.setText("");
+        fetchProgressLabel.setText("");
         remainRequestLabel.setText("");
         startStopButton.setText(SEARCH_LABEL);
         fetchDataButton.setText(FETCH_LABEL);
@@ -386,10 +402,11 @@ public class SearchProductsController {
     }
 
     /**
-     * Chưa chạy: nút Start (và Resume khi job trước đang PAUSED) chỉ bật khi socket đã kết nối.
+     * Chưa chạy: nút Search chỉ bật khi socket đã kết nối (chạy tiếp lượt tìm đang dừng cũng qua nút Search).
      * Đang chạy: nút Stop luôn bấm được (mất socket giữa chừng không chặn việc dừng).
      */
     private void updateStartButtonState() {
+        if (restoring) return; // đang tải lại lịch sử: giữ khoá, mở lại ở endRestoring()
         boolean connected = isSocketConnected();
         if (!running) {
             // Search và Fetching search data không chạy cùng lúc
@@ -398,13 +415,7 @@ public class SearchProductsController {
         if (!fetching) {
             fetchDataButton.setDisable(!connected || running);
         }
-        CrawlSession s = session;
-        boolean canResume = !running && s != null && s.jobId != null
-                && (STATUS_PAUSED.equals(s.lastStatus) || STATUS_CANCELLED.equals(s.lastStatus));
-        resumeButton.setVisible(canResume);
-        resumeButton.setManaged(canResume);
-        resumeButton.setDisable(!connected || fetching);
-        socketStatusLabel.setText(connected ? "" : "Socket chưa kết nối - không thể Search / Fetching search data");
+        socketStatusLabel.setText(connected ? "" : "Socket chưa kết nối - không thể Search / Fetch");
         socketStatusLabel.setVisible(!connected);
         socketStatusLabel.setManaged(!connected);
     }
@@ -412,7 +423,7 @@ public class SearchProductsController {
     @FXML
     private void onBrowseOutputFolder() {
         DirectoryChooser chooser = new DirectoryChooser();
-        chooser.setTitle("Select Output Folder");
+        chooser.setTitle("Select Root Output Folder");
         File current = new File(outputFolderField.getText());
         if (current.isDirectory()) {
             chooser.setInitialDirectory(current);
@@ -422,6 +433,12 @@ public class SearchProductsController {
             outputFolderField.setText(selected.getAbsolutePath());
             prefs.put("searchOutputFolder", selected.getAbsolutePath());
         }
+    }
+
+    /** Mở cửa sổ hướng dẫn sử dụng màn hình này (không khoá màn hình, đọc song song được). */
+    @FXML
+    private void onHelp() {
+        com.phanduy.aliexscrap.search.SearchHelp.show(helpButton.getScene().getWindow());
     }
 
     @FXML
@@ -502,7 +519,11 @@ public class SearchProductsController {
             startReq.choiceOnly = choiceOnly && "US".equals(region);
             if (choiceOnly && !"US".equals(region)) {
                 log("Thị trường " + regionOption + ": Rapid không lọc được Choice lúc Search, "
-                        + "tool sẽ kiểm tra Choice cho từng sản phẩm lúc Fetching search data.");
+                        + "tool sẽ kiểm tra Choice cho từng sản phẩm lúc Fetch.");
+            }
+            if (stopRequested) {
+                log("Đã dừng trước khi bắt đầu tìm.");
+                return;
             }
             ApiResponse<JsonElement> body = callApi("start", () -> apiService.rapidCrawlStart(startReq));
             JsonObject job = jobOf(body, "start");
@@ -515,23 +536,6 @@ public class SearchProductsController {
             if (remain >= 0) RemainRequestHub.getInstance().publish(remain);
             log("Đã bắt đầu tìm (còn " + remain + " request trong ngày)");
             pollJob(s);
-        });
-    }
-
-    /** Job trước đang dừng (PAUSED, hoặc đã bấm Stop): cộng thêm maxRequests rồi chạy tiếp. */
-    @FXML
-    private void onResume() {
-        CrawlSession s = session;
-        if (running || fetching || s == null || s.jobId == null) return;
-        if (!isSocketConnected()) {
-            AlertUtil.showError("", "Socket chưa kết nối, chưa thể quản lý remain request. Vui lòng thử lại sau!");
-            updateStartButtonState();
-            return;
-        }
-        s.autoResumeBlocked = false;
-        launch(() -> {
-            log("Chạy tiếp \"" + s.keyword + "\"");
-            doResume(s, false);
         });
     }
 
@@ -688,6 +692,11 @@ public class SearchProductsController {
      * (một lần) và chờ lần thử sau; lỗi khác khi tự chạy tiếp thì thôi tự thử.
      */
     private void doResume(CrawlSession s, boolean auto) {
+        if (stopRequested) {
+            // Bấm Stop lúc đang đọc lại kết quả cũ: không chạy tiếp (không tốn request)
+            log("Đã dừng, không chạy tiếp \"" + s.keyword + "\".");
+            return;
+        }
         ApiResponse<JsonElement> body = callApi("resume",
                 () -> apiService.rapidCrawlResume(RapidSearchCrawlReq.resume(s.jobId, diskSerial, MODULE,
                         MAX_REQUESTS, PARALLELISM)));
@@ -696,7 +705,7 @@ public class SearchProductsController {
                 s.waitingQuotaLogged = true;
                 log("Chưa có quota request ngày mới" + (autoResumeEnabled
                         ? ": tool tự thử chạy tiếp mỗi " + AUTO_RESUME_CHECK_MINUTES + " phút (kể cả khi tắt app rồi mở lại)."
-                        : ". Bật \"Tự chạy tiếp\" hoặc bấm \"Chạy tiếp\" khi sang ngày mới."));
+                        : ". Bật \"Tự chạy tiếp\", hoặc khi sang ngày mới thì " + HOW_TO_CONTINUE + "."));
             }
             if (STATUS_PAUSED.equals(s.lastStatus)) s.pauseReason = REASON_DAILY_LIMIT;
             persist(s);
@@ -705,7 +714,7 @@ public class SearchProductsController {
         if (jobOf(body, "resume") == null) {
             if (auto) {
                 s.autoResumeBlocked = true;
-                log("Không tự chạy tiếp được, bấm \"Chạy tiếp\" để thử lại.");
+                log("Không tự chạy tiếp được. Muốn thử lại: " + HOW_TO_CONTINUE + ".");
             }
             return;
         }
@@ -758,12 +767,56 @@ public class SearchProductsController {
         s.closedByApp = s.jobId.equals(prefs.get(PREF_CLOSED_JOB, ""));
         session = s;
         showSessionInForm(s);
+        log(restoredIntro(s));
+        if (isStoppedAndSaved(s)) {
+            // Đã dừng và đã ghi hết sản phẩm: chỉ hiện lại (bấm Search để chạy tiếp), không theo dõi / tải lại gì
+            log(restoredNextStep(s));
+            updateStartButtonState();
+            tryAutoResume();
+            return;
+        }
+        restoring = true;
+        applyRestoreLock();
         launch(() -> {
-            log("Mở lại lượt tìm \"" + s.keyword + "\" lần trước (đã ghi " + s.filesWritten + " file, "
-                    + s.totalSaved + " id)");
+            log(restoredNextStep(s));
             // Đang chạy: theo dõi tiếp; đã dừng: lấy nốt sản phẩm chưa ghi rồi báo trạng thái
             pollJob(s);
-        }, this::tryAutoResume);
+        }, () -> {
+            endRestoring();
+            tryAutoResume();
+        });
+    }
+
+    /** Dòng log đầu tiên khi mở màn hình: nói rõ đây là lịch sử search gần nhất được tải lại. */
+    static String restoredIntro(CrawlSession s) {
+        return "Đã tải lại lịch sử search gần nhất: từ khóa \"" + s.keyword + "\" (thị trường "
+                + (s.regionOption != null ? s.regionOption : s.region) + filterText(s) + "), tìm được "
+                + s.itemCount + " sản phẩm, đã ghi " + s.totalSaved + " id vào " + s.filesWritten + " file.";
+    }
+
+    /** Dòng log thứ hai: tool sẽ làm gì với lượt tìm vừa tải lại. */
+    static String restoredNextStep(CrawlSession s) {
+        if (isStoppedAndSaved(s)) {
+            return "Lượt tìm này đang dừng, tool KHÔNG tự tìm tiếp. Muốn tìm thêm: " + HOW_TO_CONTINUE + "."
+                    + " Muốn tìm từ khóa khác: sửa từ khóa / bộ lọc rồi bấm Search.";
+        }
+        if (s.closedByApp || STATUS_RUNNING.equals(s.lastStatus)) {
+            return "Lần trước app bị tắt khi lượt tìm này đang chạy: đang kiểm tra trên server để theo dõi tiếp"
+                    + " và ghi các sản phẩm còn thiếu vào file.";
+        }
+        int missing = Math.max(0, s.itemCount - itemsRead(s));
+        return "Lượt tìm này đang dừng nhưng còn " + missing + " sản phẩm chưa ghi vào file: đang lấy nốt từ server"
+                + " (không tốn request, không tìm thêm).";
+    }
+
+    /**
+     * Lượt tìm đã dừng (PAUSED / bấm Stop) trong lúc app còn mở và đã đọc đủ mọi sản phẩm server tìm được:
+     * mở app không cần hỏi server hay quét lại. Tắt app khi đang chạy, hoặc còn sản phẩm chưa đọc
+     * (vd: lần quét trước lỗi mạng) thì vẫn theo dõi / quét lại như cũ.
+     */
+    static boolean isStoppedAndSaved(CrawlSession s) {
+        boolean stopped = STATUS_PAUSED.equals(s.lastStatus) || STATUS_CANCELLED.equals(s.lastStatus);
+        return stopped && !s.closedByApp && itemsRead(s) >= s.itemCount;
     }
 
     private void showSessionInForm(CrawlSession s) {
@@ -871,7 +924,7 @@ public class SearchProductsController {
         if (fetching) {
             fetchStopRequested = true;
             fetchDataButton.setDisable(true);
-            log("Đang dừng Fetching search data...");
+            log("Đang dừng Fetch...");
             if (localFileRunner != null) localFileRunner.stopExternalRun();
             return;
         }
@@ -923,9 +976,9 @@ public class SearchProductsController {
                 runFetch(files, productFolder, ignoreCache);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
-                log("Fetching search data bị ngắt.");
+                log("Fetch bị ngắt.");
             } catch (Exception e) {
-                log("Lỗi Fetching search data: " + e.getMessage());
+                log("Lỗi Fetch: " + e.getMessage());
                 e.printStackTrace();
             } finally {
                 Platform.runLater(() -> {
@@ -946,9 +999,9 @@ public class SearchProductsController {
             fileTotals[i] = Math.max(0, localFileRunner.countProducts(files.get(i)));
             totalProducts += fileTotals[i];
         }
-        log("Fetching search data: " + files.size() + " file, " + totalProducts + " sản phẩm → "
-                + productFolder.getAbsolutePath()
-                + (ignoreCache ? " (Ignore Cache: gọi server cho mọi sản phẩm, lưu đè cache)" : ""));
+        log("Fetch: " + files.size() + " file, " + totalProducts + " sản phẩm → "
+                + productFolder.getAbsolutePath());
+        log(ignoreCacheText(ignoreCache));
 
         AtomicInteger success = new AtomicInteger();
         AtomicInteger failed = new AtomicInteger();
@@ -986,14 +1039,25 @@ public class SearchProductsController {
                 }
                 updateFetchProgress(fileIndex, files.size(), success.get(), failed.get(), total);
             });
-            if (result == null) {
+            boolean quotaEmpty = RemainRequestHub.getInstance().get() == 0;
+            String keepReason = keepInSearchResultsReason(result, fetchStopRequested, fileSuccess.get(),
+                    fileFailed.get(), fileTotals[i], quotaEmpty);
+            if (result == null && keepReason == null) {
                 filesDone++;
                 log("  → xong: thành công " + fileSuccess.get() + "/" + fileTotals[i]
                         + (fileFailed.get() > 0 ? ", lỗi " + fileFailed.get() : ""));
-                if (fileSuccess.get() > 0) {
-                    moveToFetched(file, fetchedFolder);
-                } else {
-                    log("  → giữ file trong " + SEARCH_RESULTS_DIR + " (chưa lấy được sản phẩm nào, lần sau sẽ chạy lại)");
+                moveToFetched(file, fetchedFolder);
+            } else if (result == null) {
+                log("  → giữ file trong " + SEARCH_RESULTS_DIR + " (" + keepReason + ", lần Fetch sau sẽ chạy lại)"
+                        + ": thành công " + fileSuccess.get() + "/" + fileTotals[i]
+                        + (fileFailed.get() > 0 ? ", lỗi " + fileFailed.get() : ""));
+                if (fetchStopRequested) {
+                    endNote = "Đã dừng";
+                    break;
+                }
+                if (quotaEmpty) {
+                    endNote = "Dừng: đã hết quota request trong ngày";
+                    break;
                 }
             } else {
                 log("  → " + result + " (thành công " + fileSuccess.get() + "/" + fileTotals[i] + ")");
@@ -1004,7 +1068,7 @@ public class SearchProductsController {
             }
         }
         updateFetchProgress(Math.min(files.size(), filesDone), files.size(), success.get(), failed.get(), total);
-        log((endNote == null ? "Hoàn tất" : endNote) + " Fetching search data: " + filesDone + "/" + files.size()
+        log((endNote == null ? "Hoàn tất" : endNote) + " Fetch: " + filesDone + "/" + files.size()
                 + " file, thành công " + success.get() + "/" + total + " sản phẩm"
                 + (failed.get() > 0 ? ", lỗi " + failed.get() : ""));
     }
@@ -1022,11 +1086,35 @@ public class SearchProductsController {
         }
     }
 
+    /** Dòng log cấu hình Ignore Cache lúc bấm Fetch (luôn ghi, bật hay tắt). */
+    static String ignoreCacheText(boolean ignoreCache) {
+        return ignoreCache
+                ? "Ignore Cache: BẬT - gọi server cho mọi sản phẩm (tốn request), kết quả lấy được ghi đè cache"
+                : "Ignore Cache: TẮT - sản phẩm đã có trong cache thì dùng cache (không tốn request)";
+    }
+
+    /**
+     * File trong SearchResults chỉ được chuyển sang SearchResultFetched khi Fetch thật sự duyệt hết mọi id trong
+     * file. Trả lý do giữ lại file (null = chuyển được):
+     * bấm Dừng Fetch, còn id chưa chạy tới, hết quota giữa chừng (các id lỗi có thể chỉ vì hết quota),
+     * hoặc chưa lấy được sản phẩm nào.
+     */
+    static String keepInSearchResultsReason(String result, boolean stopRequested, int success, int failed,
+                                            int total, boolean quotaEmpty) {
+        if (result != null) return result;
+        if (stopRequested) return "đã bấm Dừng Fetch";
+        if (success + failed < total) return "còn " + (total - success - failed) + " sản phẩm chưa chạy tới";
+        if (quotaEmpty) return "hết quota request giữa chừng";
+        if (success == 0) return "chưa lấy được sản phẩm nào";
+        return null;
+    }
+
     private void updateFetchProgress(int fileIndex, int fileCount, int success, int failed, int total) {
-        String text = "Fetching: file " + fileIndex + "/" + fileCount
-                + " | Thành công: " + success + "/" + total + " sản phẩm"
+        // Ngắn để vừa chỗ cạnh nút Fetch
+        String text = "File " + fileIndex + "/" + fileCount
+                + " | Thành công: " + success + "/" + total
                 + (failed > 0 ? " | Lỗi: " + failed : "");
-        Platform.runLater(() -> progressLabel.setText(text));
+        Platform.runLater(() -> fetchProgressLabel.setText(text));
     }
 
     private void setFetchingUi(boolean isFetching) {
@@ -1079,6 +1167,27 @@ public class SearchProductsController {
         fourStarsCheckBox.setDisable(isRunning);
         outputFolderField.setDisable(isRunning);
         browseOutputButton.setDisable(isRunning);
+        if (restoring) applyRestoreLock();
+    }
+
+    /** Khoá hết nút và ô nhập trong lúc tải lại lịch sử search gần nhất. */
+    private void applyRestoreLock() {
+        startStopButton.setText("Đang tải...");
+        for (javafx.scene.control.Control c : new javafx.scene.control.Control[]{keywordField, regionCombo,
+                choiceCheckBox, fourStarsCheckBox, outputFolderField, browseOutputButton, openOutputButton,
+                startStopButton, fetchDataButton, ignoreCacheCheckBox, autoResumeCheckBox}) {
+            if (c != null) c.setDisable(true);
+        }
+    }
+
+    /** FX thread: tải xong lịch sử (hoặc job vẫn đang chạy trên server): trả các nút về đúng trạng thái. */
+    private void endRestoring() {
+        if (!restoring) return;
+        restoring = false;
+        openOutputButton.setDisable(false);
+        autoResumeCheckBox.setDisable(false);
+        ignoreCacheCheckBox.setDisable(fetching);
+        setRunningUi(running); // đặt lại ô nhập, nút Search/Stop, Fetch
     }
 
     /**
@@ -1090,6 +1199,7 @@ public class SearchProductsController {
         ensureFolder(s);
         int statusFails = 0;
         boolean cancelSent = false;
+        long cancelSentAt = 0;
         String status = null;
         String message = null;
         String pauseReason = null;
@@ -1099,6 +1209,7 @@ public class SearchProductsController {
         while (true) {
             if (stopRequested && !cancelSent) {
                 cancelSent = true;
+                cancelSentAt = System.currentTimeMillis();
                 ApiResponse<JsonElement> cancel = callApi("cancel",
                         () -> apiService.rapidCrawlCancel(RapidSearchCrawlReq.job(s.jobId)));
                 if (cancel != null && cancel.status != 200) {
@@ -1124,6 +1235,8 @@ public class SearchProductsController {
             } else {
                 statusFails = 0;
                 status = str(job, "status");
+                // Job vẫn chạy trên server (tắt app khi đang chạy): mở khoá ngay để bấm Stop được
+                if (STATUS_RUNNING.equals(status)) Platform.runLater(this::endRestoring);
                 message = str(job, "message");
                 pauseReason = str(job, "pauseReason");
                 int itemCount = num(job, "itemCount");
@@ -1150,7 +1263,13 @@ public class SearchProductsController {
                 }
                 if (!STATUS_RUNNING.equals(status)) break;
             }
-            if (!sleepPoll()) {
+            if (cancelSent && System.currentTimeMillis() - cancelSentAt >= STOP_WAIT_LIMIT_MS) {
+                log("Server chưa dừng xong sau " + STOP_WAIT_LIMIT_MS / 1000 + " giây, thôi theo dõi."
+                        + " Muốn lấy nốt: " + HOW_TO_CONTINUE + ".");
+                break;
+            }
+            // Chưa gửi cancel: bấm Stop thì dậy ngay để gửi. Đã gửi: chờ đều 1 giây giữa các lần hỏi status.
+            if (!sleepPoll(cancelSent ? STOP_POLL_INTERVAL_MS : POLL_INTERVAL_MS, !cancelSent)) {
                 // bị interrupt: coi như Stop
                 stopRequested = true;
             }
@@ -1179,13 +1298,13 @@ public class SearchProductsController {
             if (autoResumeEnabled && shouldAutoResume(s)) {
                 s.waitingQuotaLogged = REASON_DAILY_LIMIT.equals(s.pauseReason);
                 log("→ Tool sẽ tự chạy tiếp" + (s.waitingQuotaLogged ? " khi sang ngày mới có quota" : "")
-                        + " (kể cả khi tắt app rồi mở lại). Muốn chạy ngay thì bấm \"Chạy tiếp\".");
+                        + " (kể cả khi tắt app rồi mở lại). Muốn chạy ngay: " + HOW_TO_CONTINUE + ".");
             } else {
-                log("→ Bấm \"Chạy tiếp\" để tìm thêm. Nếu hết quota request trong ngày thì đợi sang ngày mới.");
+                log("→ Muốn tìm thêm: " + HOW_TO_CONTINUE + ". Nếu hết quota request trong ngày thì đợi sang ngày mới.");
             }
         } else if (STATUS_CANCELLED.equals(status)) {
             log("Đã dừng: " + summary);
-            log("→ Bấm \"Chạy tiếp\" hoặc Search lại cùng từ khóa để tìm tiếp từ chỗ đã dừng.");
+            log("→ Muốn tìm tiếp từ chỗ đã dừng: " + HOW_TO_CONTINUE + ".");
         } else {
             log("Kết thúc (" + statusText(status) + "): " + summary);
         }
@@ -1339,11 +1458,12 @@ public class SearchProductsController {
 
     /** Dòng trạng thái của Search: chỉ số sản phẩm đã tìm được và số file đã ghi (chi tiết xem log). */
     private void updateSearchProgress(CrawlSession s) {
-        String text = "Đã tìm được: " + s.itemCount + " sản phẩm | Đã ghi: " + s.filesWritten + " file"
+        // Ngắn để vừa chỗ cạnh nút Search
+        String text = "Tìm được: " + s.itemCount + " | Đã ghi: " + s.filesWritten + " file"
                 + (s.adSaved > 0 || !s.adBuffer.isEmpty()
-                    ? " | Quảng cáo: " + (s.adSaved + s.adBuffer.size()) + " (ghi vào " + SEARCH_RESULT_AD_DIR + " khi dừng)"
+                    ? " | Quảng cáo: " + (s.adSaved + s.adBuffer.size())
                     : "");
-        Platform.runLater(() -> progressLabel.setText(text));
+        Platform.runLater(() -> searchProgressLabel.setText(text));
     }
 
     private void saveChunk(CrawlSession s, List<String[]> chunk, String note) {
@@ -1361,14 +1481,18 @@ public class SearchProductsController {
     }
 
     /** Ngủ giữa các lần poll, thoát sớm khi bấm Stop. Trả false nếu bị interrupt. */
-    private boolean sleepPoll() {
-        long end = System.currentTimeMillis() + POLL_INTERVAL_MS;
+    /**
+     * Chờ {@code millis} giữa 2 lần hỏi status. {@code wakeOnStop}: bấm Stop thì dậy ngay (để gửi cancel).
+     * Bị interrupt: trả false và KHÔNG đặt lại cờ interrupt, vì vòng poll vẫn chạy tiếp tới khi job dừng:
+     * giữ cờ thì mọi lần sleep sau ném lỗi ngay và vòng poll gọi status liên tục.
+     */
+    private boolean sleepPoll(long millis, boolean wakeOnStop) {
+        long end = System.currentTimeMillis() + millis;
         while (System.currentTimeMillis() < end) {
-            if (stopRequested) return true;
+            if (wakeOnStop && stopRequested) return true;
             try {
-                Thread.sleep(200);
+                Thread.sleep(Math.min(200, Math.max(1, end - System.currentTimeMillis())));
             } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
                 return false;
             }
         }

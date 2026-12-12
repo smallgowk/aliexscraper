@@ -1547,6 +1547,10 @@ public class OldHomePanelController {
                     return "đã dừng";
                 }
             }
+            // Bấm dừng: các task bị huỷ vẫn báo xong (done.release), nên phải xem lại có bị dừng không
+            if (CrawlExecutor.getRunGeneration() != generation) {
+                return "đã dừng";
+            }
             // Chờ ghi xong file kết quả (ExportFileExecutor ghi sau khi crawl xong từng trang)
             if (!com.phanduy.aliexscrap.controller.thread.ExportFileExecutor.awaitPending(EXPORT_WAIT_MS)) {
                 return CrawlExecutor.getRunGeneration() != generation ? "đã dừng" : "chưa ghi xong file kết quả";
@@ -1793,14 +1797,16 @@ public class OldHomePanelController {
             stage.getIcons().add(new Image(getClass().getResourceAsStream("/image/aliexscrap.png")));
             stage.setTitle("Search Products");
             stage.setScene(new Scene(root));
-            stage.setMinWidth(450);
-            stage.setMinHeight(500);
+            // Cột trái (Input / Output / Search / Fetching Detail) + Log bên phải
+            stage.setMinWidth(840);
             stage.setOnHidden(e -> {
                 controller.shutdown();
                 searchProductsStage = null;
             });
             searchProductsStage = stage;
             stage.show();
+            // Cửa sổ mở ra vừa đúng chiều cao nội dung; không cho thu nhỏ hơn để không che mất nút / dòng trạng thái
+            stage.setMinHeight(stage.getHeight());
         } catch (IOException e) {
             e.printStackTrace();
             AlertUtil.showError("", "Cannot open Search Products: " + e.getMessage());

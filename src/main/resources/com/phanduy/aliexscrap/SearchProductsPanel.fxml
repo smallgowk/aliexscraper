@@ -20,8 +20,8 @@
             <Label text="Tìm kiếm sản phẩm" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
             <Separator HBox.hgrow="ALWAYS"/>
         </HBox>
-        <!-- Nội dung block lùi vào 20px -->
-        <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+        <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+        <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
             <HBox spacing="10" alignment="CENTER_LEFT">
                 <Label text="Thị trường:" minWidth="125"/>
                 <ComboBox fx:id="regionCombo" prefWidth="100"/>
@@ -59,8 +59,8 @@
                 <Insets top="-6"/>
             </VBox.margin>
         </Label>
-        <!-- Nội dung block lùi vào 20px -->
-        <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+        <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+        <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
             <!-- Từ khóa nằm cùng nút Search: đổi từ khóa là việc làm mỗi lần tìm, không phải cấu hình -->
             <HBox spacing="10" alignment="CENTER_LEFT">
                 <Label text="Từ khóa:" minWidth="-Infinity"/>
@@ -89,8 +89,8 @@
                 <Insets top="-6"/>
             </VBox.margin>
         </Label>
-        <!-- Nội dung block lùi vào 20px -->
-        <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+        <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+        <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
             <HBox spacing="12" alignment="CENTER_LEFT">
                 <Button fx:id="fetchDataButton" text="Run" prefWidth="90" minWidth="90" onAction="#onFetchSearchData"/>
                 <Label fx:id="fetchProgressLabel" style="-fx-font-weight: bold;" wrapText="true" minWidth="0"

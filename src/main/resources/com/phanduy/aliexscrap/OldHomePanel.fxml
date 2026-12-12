@@ -29,7 +29,7 @@
         </padding>
 
         <!-- ===================== Cột Cấu hình ===================== -->
-        <!-- Rộng 520: nội dung block lùi vào 20px mà ô "Tự chạy tiếp..." vẫn nằm trên một dòng -->
+        <!-- Rộng 520: nội dung block lùi vào 10px (bằng padding của block) mà ô "Tự chạy tiếp..." vẫn nằm trên một dòng -->
         <!-- Ẩn / hiện bằng nút Hide Configs / Show Configs ở Bảng điều khiển -->
         <VBox fx:id="configsPanel" spacing="10" minWidth="520" prefWidth="520" maxWidth="520">
             <Label text="Configs" style="-fx-font-weight: bold; -fx-font-size: 18px;"/>
@@ -54,8 +54,8 @@
                        style="-fx-font-weight: bold;" minWidth="-Infinity"/>
                 <Separator HBox.hgrow="ALWAYS"/>
             </HBox>
-            <!-- Nội dung block lùi vào 20px -->
-            <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+            <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+            <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
                 <HBox spacing="10" alignment="CENTER_LEFT">
                     <Label text="Local Products:" minWidth="125"/>
                     <TextField fx:id="productIdsField" HBox.hgrow="ALWAYS"/>
@@ -72,8 +72,8 @@
                 <Label text="Output Folders" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
                 <Separator HBox.hgrow="ALWAYS"/>
             </HBox>
-            <!-- Nội dung block lùi vào 20px -->
-            <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+            <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+            <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
                 <HBox spacing="10" alignment="CENTER_LEFT">
                     <Label text="Output Folder:" minWidth="125"/>
                     <TextField fx:id="outputField" HBox.hgrow="ALWAYS"/>
@@ -90,8 +90,8 @@
                 <Label text="Lấy thông tin chi tiết sản phẩm" style="-fx-font-weight: bold;" minWidth="-Infinity"/>
                 <Separator HBox.hgrow="ALWAYS"/>
             </HBox>
-            <!-- Nội dung block lùi vào 20px -->
-            <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+            <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+            <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
                 <HBox spacing="10" alignment="CENTER_LEFT">
                     <Label text="Config File:" minWidth="125"/>
                     <TextField fx:id="configFileField" HBox.hgrow="ALWAYS"/>
@@ -147,8 +147,8 @@
                         <Insets top="-6"/>
                     </VBox.margin>
                 </Label>
-                <!-- Nội dung block lùi vào 20px -->
-                <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+                <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+                <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
                     <HBox spacing="12" alignment="CENTER_LEFT">
                         <Button fx:id="fetchButton" text="Run Local Product" minWidth="-Infinity" onAction="#onFetchProductIdsFile"/>
                         <!-- Tiến độ Run Local Product: thành công / tổng số sản phẩm trong file -->
@@ -178,8 +178,8 @@
                         <Insets top="-6"/>
                     </VBox.margin>
                 </Label>
-                <!-- Nội dung block lùi vào 20px -->
-                <VBox spacing="10" style="-fx-padding: 0 0 0 20;">
+                <!-- Nội dung block lùi vào 10px (bằng padding của block) -->
+                <VBox spacing="10" style="-fx-padding: 0 0 0 10;">
                     <HBox spacing="10" alignment="CENTER_LEFT">
                         <Button fx:id="startButton" text="Start" onAction="#onStart"/>
                         <Region HBox.hgrow="ALWAYS"/>

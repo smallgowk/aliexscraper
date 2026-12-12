@@ -805,8 +805,8 @@ public class OldHomePanelController {
                     clearButton.setDisable(true);
                 }
 
-                // Load lại extension cache
-                onSyncCache();
+                // Load lại extension cache (tự động: không có cache thì thôi, không hiện popup)
+                syncCache(false);
 
                 System.out.println("Cleared non-Done tasks and reloaded extension cache after reconnect");
             }
@@ -963,6 +963,14 @@ public class OldHomePanelController {
 
     @FXML
     private void onSyncCache() {
+        syncCache(true);
+    }
+
+    /**
+     * Chạy các trang trong extension cache. {@code alertWhenEmpty}: chỉ báo "Không có dữ liệu cache!" khi người
+     * dùng bấm nút Run Extension Cache, không báo khi tự chạy lại sau lúc socket kết nối lại.
+     */
+    private void syncCache(boolean alertWhenEmpty) {
         ArrayList<ProductPage> pages = Utils.loadCacheData();
         if (pages != null && !pages.isEmpty()) {
             // Sort by signature first, then by pageNumber
@@ -982,7 +990,7 @@ public class OldHomePanelController {
                     startCrawling(productPage.getSignature(), linkSheetId, productPage.getPageNumber(), productPage.getIds(), false, productPage.getProductInfos());
                 }
             }
-        } else {
+        } else if (alertWhenEmpty) {
             AlertUtil.showAlert("Cache Data", "Không có dữ liệu cache!");
         }
     }

@@ -87,6 +87,8 @@ public class SearchProductsController {
     private static final String MODULE = "newpltool";
     private static final String CURRENCY = "USD";
     private static final int IDS_PER_FILE = 60;
+    /** Sản phẩm quảng cáo: đủ 10 id là ghi 1 file SearchResultAd ngay trong lúc job chạy. */
+    static final int AD_IDS_PER_FILE = 10;
     private static final int MAX_RETRY = 3;
 
     // Không giới hạn số request cho mỗi lần tìm: gửi mức tối đa server nhận (20000 / lần start, resume);
@@ -329,8 +331,8 @@ public class SearchProductsController {
         final List<String[]> buffer = new ArrayList<>();
         int filePage = 0;
         int totalSaved = 0;
-        // Sản phẩm quảng cáo: thư mục SearchResultAd. Giữ trong bộ nhớ, ghi file khi job dừng (Done / Pause / Stop),
-        // để sản phẩm nào sau đó xuất hiện ở kết quả thường (title / ảnh đúng) thì chỉ nằm ở file thường.
+        // Sản phẩm quảng cáo: thư mục SearchResultAd. Đủ 10 id là ghi 1 file; phần lẻ ghi khi job dừng
+        // (Done / Pause / Stop). Quảng cáo của sản phẩm đã có ở kết quả thường thì bỏ.
         File adFolder;
         final Set<String> seenAdIds = new HashSet<>();
         final List<String[]> adBuffer = new ArrayList<>();
@@ -1188,10 +1190,9 @@ public class SearchProductsController {
     }
 
     private void updateFetchProgress(int fileIndex, int fileCount, int success, int failed, int total) {
-        // Ngắn để vừa chỗ cạnh nút Fetch
+        // 2 dòng cạnh nút Run: "File 100/137" / "Thành công: 1000/2000 | Lỗi: 10"
         String text = "File " + fileIndex + "/" + fileCount
-                + " | Thành công: " + success + "/" + total
-                + (failed > 0 ? " | Lỗi: " + failed : "");
+                + "\nThành công: " + success + "/" + total + " | Lỗi: " + failed;
         Platform.runLater(() -> fetchProgressLabel.setText(text));
     }
 
@@ -1412,6 +1413,7 @@ public class SearchProductsController {
             }
         }
         writeFullChunks(s);
+        writeFullAdChunks(s);
         persist(s);
         return num(data, "totalPages");
     }
@@ -1495,6 +1497,12 @@ public class SearchProductsController {
         }
     }
 
+    /** Đủ AD_IDS_PER_FILE quảng cáo thì ghi ngay 1 file SearchResultAd (không chờ job dừng). */
+    private void writeFullAdChunks(CrawlSession s) {
+        s.adBuffer.removeIf(r -> s.seenIds.contains(r[0]));
+        if (s.adBuffer.size() >= AD_IDS_PER_FILE) writeAds(s, true);
+    }
+
     /** Phần còn lại (< 60 id): vẫn ghi ra file cuối để không mất dữ liệu. */
     private void flushRemainder(CrawlSession s) {
         if (!s.buffer.isEmpty()) {
@@ -1506,20 +1514,25 @@ public class SearchProductsController {
         persist(s);
     }
 
-    /**
-     * Ghi sản phẩm quảng cáo đang giữ ra Output Folder\SearchResultAd (60 id mỗi file, cùng định dạng file
-     * SearchResults), khi job dừng. Bỏ sản phẩm đã có ở kết quả thường.
-     */
+    /** Khi job dừng: ghi nốt các sản phẩm quảng cáo còn giữ (dưới 10 id thì vẫn ghi 1 file cuối). */
     private void flushAds(CrawlSession s) {
         s.adBuffer.removeIf(r -> s.seenIds.contains(r[0]));
+        writeAds(s, false);
+    }
+
+    /**
+     * Ghi sản phẩm quảng cáo đang giữ ra Output Folder\SearchResultAd, AD_IDS_PER_FILE id mỗi file (cùng định
+     * dạng file SearchResults). {@code fullOnly}: chỉ ghi các file đủ 10 id, phần lẻ giữ lại chờ thêm.
+     */
+    private void writeAds(CrawlSession s, boolean fullOnly) {
         if (s.adBuffer.isEmpty()) return;
         if (!s.adFolder.isDirectory() && !s.adFolder.mkdirs()) {
             log("Không tạo được thư mục " + s.adFolder.getAbsolutePath() + ": chưa ghi " + s.adBuffer.size()
-                    + " sản phẩm quảng cáo (sẽ thử lại khi job dừng lần sau)");
+                    + " sản phẩm quảng cáo (sẽ thử lại sau)");
             return;
         }
-        while (!s.adBuffer.isEmpty()) {
-            List<String[]> chunk = new ArrayList<>(s.adBuffer.subList(0, Math.min(IDS_PER_FILE, s.adBuffer.size())));
+        while (!s.adBuffer.isEmpty() && (!fullOnly || s.adBuffer.size() >= AD_IDS_PER_FILE)) {
+            List<String[]> chunk = new ArrayList<>(s.adBuffer.subList(0, Math.min(AD_IDS_PER_FILE, s.adBuffer.size())));
             s.adFilePage++;
             String prefix = s.filePrefix + "_ad";
             try {
@@ -1530,7 +1543,7 @@ public class SearchProductsController {
                         + "\\" + prefix + "_page" + s.adFilePage + ".xlsx (tổng " + s.adSaved + ")");
             } catch (IOException e) {
                 s.adFilePage--;
-                log("Lỗi ghi file quảng cáo: " + e.getMessage() + " (sẽ thử lại khi job dừng lần sau)");
+                log("Lỗi ghi file quảng cáo: " + e.getMessage() + " (sẽ thử lại sau)");
                 return;
             }
         }
@@ -1539,11 +1552,9 @@ public class SearchProductsController {
 
     /** Dòng trạng thái của Search: chỉ số sản phẩm đã tìm được và số file đã ghi (chi tiết xem log). */
     private void updateSearchProgress(CrawlSession s) {
-        // Ngắn để vừa chỗ cạnh nút Search
-        String text = "Tìm được: " + s.itemCount + " | Đã ghi: " + s.filesWritten + " file"
-                + (s.adSaved > 0 || !s.adBuffer.isEmpty()
-                    ? " | Quảng cáo: " + (s.adSaved + s.adBuffer.size())
-                    : "");
+        // 2 dòng cạnh nút Search: "Tìm được: 48" / "Đã ghi: 1 file | Quảng cáo 5"
+        String text = "Tìm được: " + s.itemCount
+                + "\nĐã ghi: " + s.filesWritten + " file | Quảng cáo " + (s.adSaved + s.adBuffer.size());
         Platform.runLater(() -> searchProgressLabel.setText(text));
     }
 

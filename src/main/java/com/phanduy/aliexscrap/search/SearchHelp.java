@@ -65,8 +65,8 @@ public final class SearchHelp {
                         + "thì chỉ cột Logs co giãn.",
                 item("Configs (cột trái)",
                         "Nơi chọn cấu hình. Trên cùng là chữ Configs (có bản app mới thì bên phải có nút Update kèm số bản mới, vd: Update 1.2.8) và "
-                                + "Disk SN, rồi 4 block, từ trên xuống:\n"
-                                + "• Tìm kiếm sản phẩm: Thị trường, bộ lọc, Root Search Folder, ô Tự chạy tiếp.\n"
+                                + "Disk SN, ô Tự chạy tiếp, rồi 4 block, từ trên xuống:\n"
+                                + "• Tìm kiếm sản phẩm: Thị trường, bộ lọc, Root Search Folder.\n"
                                 + "• Lấy thông tin sản phẩm từ file chứa ids: Local Products.\n"
                                 + "• Output Folders: Output Folder, nơi lưu kết quả của chrome extension và Run Local "
                                 + "Product.\n"
@@ -84,6 +84,8 @@ public final class SearchHelp {
                                 + "Mỗi lúc chỉ chạy một block: khi một block đang chạy, các block còn lại bị khoá và mờ đi; "
                                 + "bấm Stop ở block đang chạy (hoặc đợi chạy xong) để mở lại. Run Local Product khi đang "
                                 + "chạy thành nút Stop. Ô Tự chạy tiếp cũng đợi tới khi không còn block nào chạy.\n"
+                                + "Hết quota request trong ngày thì cả 4 block bị khoá (chỉ còn Hide / Show Configs bấm được) "
+                                + "tới khi có quota trở lại.\n"
                                 + "Dưới cùng là thông báo chung: số request còn lại trong ngày và trạng thái kết nối server."),
                 item("Hide Configs / Show Configs",
                         "Nút ở đầu Bảng điều khiển, ngang hàng chữ Bảng điều khiển. Bấm Hide Configs để ẩn cột "
@@ -109,14 +111,39 @@ public final class SearchHelp {
                                 + "Root Search Folder\\SearchProducts.\n"
                                 + "5. Bấm Open cạnh Root Search Folder, vào thư mục SearchProducts lấy file kết quả.")));
 
-        list.add(new Section("2. Configs - file chứa ids, Output Folders, thông tin chi tiết", null,
+        list.add(new Section("2. Configs - Disk SN, Tự chạy tiếp, file chứa ids, Output Folders, thông tin chi tiết", null,
                 item("Disk SN",
                         "Mã ổ đĩa của máy, dùng để xác thực máy với server. Chỉ để xem, không sửa được. Khi cần hỗ trợ "
                                 + "về tài khoản thì gửi mã này."),
+                item("Tự chạy tiếp khi sang ngày mới có quota...",
+                        "Nằm ngay dưới Disk SN bên Configs, là setting chung cho Search, Run, Run Local Product và "
+                                + "chrome extension.\n"
+                                + "Search: khi tick, tool tự chạy tiếp lượt search gần nhất (không cần bấm Search rồi chọn Chạy "
+                                + "tiếp) nếu lượt đó dừng vì:\n"
+                                + "• Hết quota request trong ngày: chạy tiếp khi sang ngày mới có quota.\n"
+                                + "• Dùng hết số request tối đa của lượt tìm.\n"
+                                + "• Server khởi động lại.\n"
+                                + "• Tắt app khi lượt tìm đang chạy: chạy tiếp khi mở app lại.\n"
+                                + "Bấm Stop thì KHÔNG tự chạy tiếp.\n"
+                                + "Tool kiểm tra mỗi 10 phút, khi có quota trở lại, khi kết nối lại server, khi mở app và "
+                                + "ngay lúc bạn tick ô này. Mỗi lần chạy tiếp tốn request như Search bình thường. Tool nhớ lựa "
+                                + "chọn của ô này cho lần mở app sau.\n"
+                                + "Lấy thông tin sản phẩm (Run, Run Local Product, chrome extension) dừng vì hết quota request "
+                                + "trong ngày: tool chờ, cứ mỗi 10 phút hỏi server còn quota không (không tốn request), có quota "
+                                + "thì tự chạy tiếp, kể cả khi tắt app rồi mở lại:\n"
+                                + "• Run: chạy tiếp các file còn trong SearchResults.\n"
+                                + "• Run Local Product: chạy tiếp các trang chưa xong của file (bấm lại Run Local Product với "
+                                + "cùng file cũng hỏi Chạy tiếp / Chạy lại từ đầu).\n"
+                                + "• Chrome extension: bật lại Start nếu cần rồi chạy các trang còn trong extension cache; trang "
+                                + "extension gửi thêm lúc đang chờ được lưu lại, hiện \"Chờ quota\" ở bảng trạng thái.\n"
+                                + "Sản phẩm đã lấy được trước khi hết quota dùng lại cache, không tốn request lại. Bấm Stop thì "
+                                + "không tự chạy tiếp. Mỗi lúc chỉ một block chạy: lượt nào đang chờ thì đợi block đang chạy xong.\n"
+                                + "Khi gói của tài khoản được cập nhật (vd: tăng quota), tool kiểm tra lại ngay, không phải đợi "
+                                + "10 phút."),
                 item("Update <bản mới>",
                         "Nút xanh ở đầu cột Configs, ngang hàng chữ Configs, ghi kèm số bản mới (vd: Update 1.2.8). "
-                                + "Chỉ hiện khi có bản app mới hơn bản đang dùng. Tool kiểm tra lúc mở app và mỗi lần bấm Show "
-                                + "Configs. Bấm nút, xác nhận, tool tải bản cài đặt về thư mục Downloads rồi tự đóng để "
+                                + "Chỉ hiện khi có bản app mới hơn bản đang dùng. Tool kiểm tra lúc mở app, mỗi lần bấm Show "
+                                + "Configs và ngay khi có bản mới được phát hành. Bấm nút, xác nhận, tool tải bản cài đặt về thư mục Downloads rồi tự đóng để "
                                 + "cài; lượt Search đang chạy được nhớ lại để mở app thì chạy tiếp. Phiên bản đang dùng "
                                 + "ghi trên thanh tiêu đề cửa sổ."),
                 item("Config File",
@@ -202,17 +229,6 @@ public final class SearchHelp {
                                 + "đang Search), tool tải lại lịch sử search gần nhất và ghi nốt. Trong lúc này các nút và ô "
                                 + "nhập của tìm kiếm bị khóa, nút Search hiện \"Đang tải...\". Việc này không tốn request và "
                                 + "không tìm thêm."),
-                item("Tự chạy tiếp lượt tìm đang dừng...",
-                        "Nằm ở cuối block Tìm kiếm sản phẩm bên Configs. Khi tick, tool tự chạy tiếp lượt search gần nhất (không cần bấm Search rồi chọn Chạy tiếp) nếu "
-                                + "lượt đó dừng vì:\n"
-                                + "• Hết quota request trong ngày: chạy tiếp khi sang ngày mới có quota.\n"
-                                + "• Dùng hết số request tối đa của lượt tìm.\n"
-                                + "• Server khởi động lại.\n"
-                                + "• Tắt app khi lượt tìm đang chạy: chạy tiếp khi mở app lại.\n"
-                                + "Bấm Stop thì KHÔNG tự chạy tiếp.\n"
-                                + "Tool kiểm tra mỗi 10 phút, khi có quota trở lại, khi kết nối lại server, khi mở app và "
-                                + "ngay lúc bạn tick ô này. Mỗi lần chạy tiếp tốn request như Search bình thường. Tool nhớ lựa "
-                                + "chọn của ô này cho lần mở app sau."),
                 item("Lấy thông tin các sản phẩm vừa tìm kiếm: Run",
                         "Lấy đầy đủ dữ liệu cho mọi file đang có trong SearchResults, lần lượt từng file, dùng Config File "
                                 + "và Amz Templates ở Configs.\n"
@@ -222,7 +238,8 @@ public final class SearchHelp {
                                 + "trong SearchResults, lần Run sau chạy lại cả file (sản phẩm đã lấy được thì dùng cache, không "
                                 + "tốn request, trừ khi tick Ignore Cache).\n"
                                 + "• Sản phẩm lỗi được ghi rõ lý do trong Logs.\n"
-                                + "Tool tự dừng khi hết quota request trong ngày. Search và Run không chạy cùng lúc."),
+                                + "Hết quota request trong ngày thì Run dừng và tự chạy tiếp khi có quota (xem ô Tự chạy tiếp). "
+                                + "Search và Run không chạy cùng lúc."),
                 item("Ignore Cache",
                         "Nằm ở cuối block Lấy thông tin chi tiết sản phẩm bên Configs, cạnh nút Clear Cache. Áp dụng cho mọi cách lấy "
                                 + "sản phẩm: nút Run, Run Local Product và chrome extension (Start, Run Extension Cache).\n"
@@ -237,11 +254,15 @@ public final class SearchHelp {
                 item("Lấy thông tin sản phẩm từ file chứa ids: Run Local Product",
                         "Lấy đầy đủ dữ liệu cho các id trong file Local Products, dùng Config File và Amz Templates, lưu "
                                 + "vào Output Folder (block Output Folders). Dòng chữ đậm bên cạnh báo số sản phẩm thành "
-                                + "công / tổng. Khi đang chạy, nút đổi thành Stop: bấm để dừng."),
+                                + "công / tổng. Khi đang chạy, nút đổi thành Stop: bấm để dừng.\n"
+                                + "Hết quota request trong ngày thì dừng và tự chạy tiếp các trang chưa xong khi có quota (xem ô "
+                                + "Tự chạy tiếp); dòng chữ dưới Bảng điều khiển báo đang chờ."),
                 item("Cào sản phẩm từ store và từ khóa với chrome extension",
                         "• Start: bắt đầu nhận các trang sản phẩm chrome extension gửi về (qua server) và lấy dữ liệu, lưu "
                                 + "vào Output Folder. Bấm lần nữa (Stop) để dừng nhận.\n"
                                 + "• Run Extension Cache: chạy các trang extension đã lưu trên máy. Bấm được sau khi Start.\n"
+                                + "• Hết quota request trong ngày: các trang chưa xong hiện \"Chờ quota\", tự chạy tiếp khi có "
+                                + "quota (xem ô Tự chạy tiếp).\n"
                                 + "• Tiến độ từng trang xem ở bảng Trạng thái lấy thông tin chi tiết (cột Logs, nửa dưới). "
                                 + "Clear ở đó xoá bảng tiến độ (và dừng việc đang chạy).")));
 
@@ -264,9 +285,10 @@ public final class SearchHelp {
 
         list.add(new Section("7. Request và quota", null,
                 item("Quota trong ngày",
-                        "Mỗi tài khoản có số request tối đa mỗi ngày, sang ngày mới thì có quota mới. Hết quota thì Search "
-                                + "tạm dừng (có thể tự chạy tiếp khi sang ngày mới, xem ô Tự chạy tiếp) và các nút Run "
-                                + "dừng."),
+                        "Mỗi tài khoản có số request tối đa mỗi ngày, sang ngày mới (0h giờ Việt Nam) thì có quota mới. "
+                                + "Hết quota thì Search, Run, Run Local Product và chrome extension tạm dừng, cả 4 block ở Bảng "
+                                + "điều khiển bị khoá. Tool hỏi lại server mỗi 10 phút (không tốn request); có quota thì mở "
+                                + "khoá và tự chạy tiếp (xem ô Tự chạy tiếp)."),
                 item("Search tốn bao nhiêu request?",
                         "Mỗi trang kết quả AliExpress (khoảng 60 sản phẩm, tính cả sản phẩm bị bộ lọc bỏ) tốn dao động từ 1 - 4 request (đa số là 1,2). "
                                 + "Thỉnh thoảng 1 trang tốn thêm 1-2 request khi AliExpress trả lỗi và tool phải gọi lại."),

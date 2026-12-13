@@ -26,9 +26,14 @@ public interface LocalFileRunner {
     /**
      * Chạy 1 file và chờ đến khi xong, kể cả ghi xong file kết quả (gọi từ background thread, không phải FX thread).
      * @param ignoreCache true: không đọc cache, luôn gọi server cho từng sản phẩm (kết quả vẫn lưu đè cache)
+     * @param cacheDate ngày của cache sản phẩm (ddMMyyyy): chạy tiếp sau khi hết quota thì dùng lại cache của ngày
+     *                  đã chạy để sản phẩm đã lấy không tốn request lại; null = hôm nay
      * @return null nếu chạy xong, ngược lại là thông báo lỗi
      */
-    String runFileBlocking(File file, boolean ignoreCache, ProductResultListener listener) throws InterruptedException;
+    String runFileBlocking(File file, boolean ignoreCache, String cacheDate, ProductResultListener listener) throws InterruptedException;
+
+    /** Server đã báo hết quota request trong ngày (các trang đang chạy bị dừng, chờ có quota). */
+    boolean isQuotaLimited();
 
     /** Dừng các task đang chạy (giống Stop của Run Local Product). */
     void stopExternalRun();

@@ -5,7 +5,8 @@
 <?import javafx.scene.layout.*?>
 <!-- Các khối của phần Search. VBox gốc không hiện ra: màn hình chính (OldHomePanelController.mountSearchPanel)
      gắn từng khối vào đúng cột của nó:
-     - searchConfigBlock  -> Configs (trái), block "Tìm kiếm sản phẩm" (kèm ô Tự chạy tiếp)
+     - searchConfigBlock  -> Configs (trái), block "Tìm kiếm sản phẩm"
+     - autoResumeCheckBox -> Configs, ngay dưới Disk SN (setting chung của mọi cách chạy)
      - ignoreCacheCheckBox -> Configs, cuối block "Lấy thông tin chi tiết sản phẩm"
      - searchControlBlock -> Bảng điều khiển (giữa), block "Tìm kiếm sản phẩm"
      - fetchControlBlock  -> cột Điều khiển (giữa), block "Lấy thông tin các sản phẩm vừa tìm kiếm"
@@ -41,8 +42,6 @@
                 <Button fx:id="openOutputButton" text="Open" onAction="#onOpenOutputFolder"/>
             </HBox>
             <Label fx:id="searchResultsCountLabel" style="-fx-font-weight: bold;"/>
-            <CheckBox fx:id="autoResumeCheckBox" wrapText="true" minHeight="-Infinity"
-                      text="Tự chạy tiếp lượt tìm đang dừng khi sang ngày mới có quota (kể cả khi tắt app rồi mở lại)"/>
         </VBox>
     </VBox>
 
@@ -122,6 +121,10 @@
     <!-- Configs, cuối block "Lấy thông tin chi tiết sản phẩm" (chỉ áp dụng cho nút Run lấy thông tin các sản phẩm
          vừa tìm kiếm) -->
     <CheckBox fx:id="ignoreCacheCheckBox" text="Ignore Cache"/>
+
+    <!-- Configs, ngay dưới Disk SN: tự chạy tiếp khi có quota, dùng chung cho Search, Run, Run Local Product, extension -->
+    <CheckBox fx:id="autoResumeCheckBox" wrapText="true" minHeight="-Infinity"
+              text="Tự chạy tiếp khi sang ngày mới có quota: Search, Run, Run Local Product, chrome extension (kể cả khi tắt app rồi mở lại)"/>
 
     <!-- Thông báo chung của phần Search (cảnh báo socket), cùng hàng với "Remain requests" -->
     <HBox fx:id="searchStatusBox" spacing="16" alignment="CENTER_LEFT">

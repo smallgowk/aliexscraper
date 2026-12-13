@@ -4,6 +4,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.phanduy.aliexscrap.config.Configs;
 import com.phanduy.aliexscrap.controller.DownloadManager;
+import com.phanduy.aliexscrap.controller.FetchResumeStore;
 import com.phanduy.aliexscrap.controller.SocketManager;
 import com.phanduy.aliexscrap.controller.RemainRequestHub;
 import com.phanduy.aliexscrap.interfaces.LocalFileRunner;
@@ -164,8 +165,26 @@ public class OldHomePanelController {
     // Đếm kết quả Run Local Product (cập nhật trên FX thread); localProgressRunId để bỏ qua kết quả của lần chạy cũ
     private int localProgressRunId = 0;
     private int localTotalProducts = 0;
-    private int localSuccessCount = 0;
-    private int localFailCount = 0;
+    // Id đã lấy thành công / lỗi của lần Run Local Product (chạy tiếp sau khi hết quota không đếm lại)
+    private final java.util.Set<String> localSuccessIds = new java.util.HashSet<>();
+    private final java.util.Set<String> localFailIds = new java.util.HashSet<>();
+
+    // ---- Hết quota request trong ngày: chờ có quota rồi tự chạy tiếp (Run, Run Local Product, chrome extension)
+    /** Kiểm tra quota (checkInfo, không tốn request) mỗi 10 phút khi đang hết quota, giống Tự chạy tiếp của Search. */
+    private static final long QUOTA_CHECK_MINUTES = 10;
+    private static final String WAIT_QUOTA_LABEL = "Chờ quota";
+    /** Server báo hết quota request trong ngày (getProduct / checkInfo trả PRODUCT_LIMIT_IN_DAY). */
+    private volatile boolean quotaLimited = false;
+    private final java.util.concurrent.atomic.AtomicBoolean quotaProbing = new java.util.concurrent.atomic.AtomicBoolean();
+    private java.util.concurrent.ScheduledExecutorService quotaTimer;
+    /** Trang (signature_page) đã chạy hết và đã đưa vào ghi file: chạy tiếp thì bỏ qua. */
+    private final java.util.Set<String> completedPages = ConcurrentHashMap.newKeySet();
+    /** Run Local Product đang chạy (để lưu lại các trang chưa xong khi hết quota). */
+    private FetchResumeStore.LocalRun activeLocalRun;
+    /** Chrome extension đang chờ quota (null = không chờ): trang mới extension gửi về chỉ lưu vào cache. */
+    private volatile FetchResumeStore.Extension extensionWaiting;
+    /** Lỗi cấu hình khi tự chạy tiếp lần trước: chỉ báo một lần. */
+    private String lastAutoResumeError;
     // Đã check license thành công (updateAppInfo) — điều kiện để bật Run Local Product
     private boolean isAppInfoReady = false;
     private int localRunId = 0;
@@ -191,6 +210,8 @@ public class OldHomePanelController {
             remainRequest.setText("" + value);
             remainRequest.setVisible(true);
             remainRequestLabel.setVisible(true);
+            refreshControlBlocks(); // hết quota: khoá cả Bảng điều khiển; có quota lại: mở
+            if (value > 0) tryResumeWaiting(); // có quota trở lại: lượt đang chờ quota thì chạy tiếp
         }));
         
         prefs = Preferences.userNodeForPackage(OldHomePanelController.class);
@@ -221,6 +242,15 @@ public class OldHomePanelController {
         fetchButton.setDisable(true);
         syncCache.setDisable(true);
         clearButton.setDisable(true);
+        // Lượt lấy sản phẩm dừng vì hết quota (kể cả trước khi tắt app): chờ có quota để tự chạy tiếp
+        restoreWaitingRuns();
+        quotaTimer = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "fetch-quota-check");
+            t.setDaemon(true);
+            return t;
+        });
+        quotaTimer.scheduleWithFixedDelay(() -> Platform.runLater(this::onQuotaTick),
+                QUOTA_CHECK_MINUTES, QUOTA_CHECK_MINUTES, java.util.concurrent.TimeUnit.MINUTES);
         // Gọi check info lần đầu
         checkInfoAndSetup();
 
@@ -441,8 +471,16 @@ public class OldHomePanelController {
                                     statusLabel.setText("Gói sử dụng đã hết lưu lượng sử dụng. Liên hệ 0972071089 để được xử lý!");
                                     break;
                                 case CheckInfoResponse.PRODUCT_LIMIT_IN_DAY:
+                                    // Hết quota: kiểm tra lại mỗi 10 phút (hoặc ngay khi admin sửa gói), có quota thì
+                                    // bật app và chạy tiếp lượt đang chờ
+                                    quotaLimited = true;
+                                    if (!StringUtils.isEmpty(checkInfoResponse.getOwner())) {
+                                        // để nhận SUBSCRIPTION_UPDATED của owner cả khi mở app lúc đã hết quota
+                                        prefs.put("owner", checkInfoResponse.getOwner());
+                                    }
+                                    RemainRequestHub.getInstance().reset(0);
                                     statusLabel.setVisible(true);
-                                    statusLabel.setText("Quá hạn request cho một ngày!");
+                                    statusLabel.setText("Quá hạn request cho một ngày!" + waitingNote());
                                     break;
                                 case CheckInfoResponse.VERSION_INVALID:
                                     prefs.putBoolean("Latest", checkInfoResponse.isLatest());
@@ -474,6 +512,13 @@ public class OldHomePanelController {
      * Cập nhật thông tin ứng dụng từ check info response
      */
     private void updateAppInfo(CheckInfoResponse checkInfoResponse) {
+        boolean wasLimited = quotaLimited;
+        quotaLimited = checkInfoResponse.getRemainRequest() <= 0;
+        if (wasLimited && !quotaLimited && !isLocalRunning && !isRunning) {
+            // Thông báo hết quota / đang chờ quota không còn đúng (lượt đang chờ chạy tiếp thì tự ghi thông báo mới)
+            statusLabel.setVisible(false);
+            statusLabel.setText("");
+        }
         prefs.putBoolean("Latest", checkInfoResponse.isLatest());
         prefs.put("LatestVersion", checkInfoResponse.getLatestVersion());
         prefs.put("owner", checkInfoResponse.getOwner());
@@ -490,6 +535,7 @@ public class OldHomePanelController {
         // License hợp lệ: cho phép Run Local Product mà không cần bấm Start (nếu socket đã kết nối)
         isAppInfoReady = true;
         refreshFetchButtonState();
+        tryResumeWaiting();
         
         System.out.println("App info updated: remainRequest=" + checkInfoResponse.getRemainRequest() + 
                           ", owner=" + checkInfoResponse.getOwner());
@@ -574,7 +620,27 @@ public class OldHomePanelController {
                             socketManager.send(registerFrame);
 
                             if (ComputerIdentifier.getDiskSerialNumber().equals(diskSerialNumber) && signature != null && pageNumber != null) {
-                                startCrawling(signature, linkSheetId, pageNumber, listProducts, true, productInfos);
+                                if (extensionWaiting != null) {
+                                    // Đang chờ quota: chỉ lưu trang vào extension cache, có quota thì chạy cùng các trang khác
+                                    queueExtensionPage(signature, pageNumber, listProducts, productInfos);
+                                } else {
+                                    startCrawling(signature, linkSheetId, pageNumber, listProducts, true, productInfos);
+                                }
+                            }
+                        } else if (action.equalsIgnoreCase("TOOL_UPDATED")) {
+                            // Admin vừa đổi version của tool: kiểm tra lại ngay để hiện (hoặc ẩn) nút Update v<bản mới>
+                            String module = optString(obj, "module");
+                            if (StringUtils.isEmpty(module) || "newpltool".equalsIgnoreCase(module)) {
+                                System.out.println("Tool versions updated, checking version again");
+                                checkLatestVersion();
+                            }
+                        } else if (action.equalsIgnoreCase("SUBSCRIPTION_UPDATED")) {
+                            // Admin vừa sửa gói của owner (quota, hạn dùng...): check info lại ngay như lúc mở app,
+                            // không phải đợi lần kiểm tra quota 10 phút; có quota thì lượt đang chờ tự chạy tiếp
+                            String owner = optString(obj, "owner");
+                            if (!StringUtils.isEmpty(owner) && owner.equalsIgnoreCase(prefs.get("owner", null))) {
+                                System.out.println("Subscription of " + owner + " updated, checking info again");
+                                checkInfoAndSetup();
                             }
                         } else if (action.equalsIgnoreCase("UPDATE_REQUEST")){
                             String owner = obj.has("owner") ? obj.get("owner").getAsString() : null;
@@ -816,8 +882,9 @@ public class OldHomePanelController {
                     clearButton.setDisable(true);
                 }
 
-                // Load lại extension cache (tự động: không có cache thì thôi, không hiện popup)
-                syncCache(false);
+                // Load lại extension cache (tự động: không có cache thì thôi, không hiện popup).
+                // Đang chờ quota thì không chạy: có quota tool tự chạy tiếp các trang này
+                if (extensionWaiting == null) syncCache(false);
 
                 System.out.println("Cleared non-Done tasks and reloaded extension cache after reconnect");
             }
@@ -982,6 +1049,11 @@ public class OldHomePanelController {
      * dùng bấm nút Run Extension Cache, không báo khi tự chạy lại sau lúc socket kết nối lại.
      */
     private void syncCache(boolean alertWhenEmpty) {
+        syncCache(alertWhenEmpty, null);
+    }
+
+    /** cacheDate: chạy tiếp sau khi hết quota thì dùng lại cache sản phẩm của ngày đã chạy (null = hôm nay). */
+    private void syncCache(boolean alertWhenEmpty, String cacheDate) {
         ArrayList<ProductPage> pages = Utils.loadCacheData();
         if (pages != null && !pages.isEmpty()) {
             // Sort by signature first, then by pageNumber
@@ -998,7 +1070,7 @@ public class OldHomePanelController {
             String linkSheetId = prefs.get("linkSheetId", null);
             if (!StringUtils.isEmpty(linkSheetId)) {
                 for (ProductPage productPage : pages) {
-                    startCrawling(productPage.getSignature(), linkSheetId, productPage.getPageNumber(), productPage.getIds(), false, productPage.getProductInfos());
+                    startCrawling(productPage.getSignature(), linkSheetId, productPage.getPageNumber(), productPage.getIds(), false, false, null, null, null, null, null, productPage.getProductInfos(), null, false, cacheDate);
                 }
             }
         } else if (alertWhenEmpty) {
@@ -1011,6 +1083,9 @@ public class OldHomePanelController {
         if (isLocalRunning) {
             CrawlExecutor.shutdownNow();
             markUnfinishedTasksStopped();
+            // Bấm Stop: không tự chạy tiếp lượt này nữa
+            activeLocalRun = null;
+            FetchResumeStore.clearLocalRun();
             exitLocalRunningState("Đã dừng Run Local Product!");
             return;
         }
@@ -1019,26 +1094,104 @@ public class OldHomePanelController {
         }
 
         String productIdsFilePath = productIdsField.getText();
-        
+
         if (StringUtils.isEmpty(productIdsFilePath)) {
             AlertUtil.showError("", "Product IDs file not selected!");
             return;
         }
-        
+
         File checkFile = new File(productIdsFilePath);
         if (!checkFile.exists()) {
             AlertUtil.showError("", "Product IDs file does not exist!");
             return;
         }
-        
+
+        // Lượt trước đang chờ quota: cùng file thì hỏi chạy tiếp hay chạy lại, khác file thì hỏi có bỏ lượt đó không
+        FetchResumeStore.LocalRun waiting = FetchResumeStore.loadLocalRun();
+        if (waiting != null) {
+            boolean sameFile = waiting.filePath != null
+                    && new File(waiting.filePath).getAbsoluteFile().equals(checkFile.getAbsoluteFile());
+            if (sameFile) {
+                Boolean resume = askResumeLocalRun(waiting);
+                if (resume == null) return;
+                if (resume) {
+                    startLocalRun(waiting, false);
+                    return;
+                }
+            } else if (!AlertUtil.showConfirmDialog("Run Local Product", "File " + waiting.fileName()
+                    + " đang chờ quota để chạy tiếp (còn " + pendingPageCount(waiting) + " trang).\n"
+                    + "Chạy file mới thì bỏ lượt đó. Tiếp tục?")) {
+                return;
+            }
+            FetchResumeStore.clearLocalRun();
+        }
+
+        FetchResumeStore.LocalRun run = new FetchResumeStore.LocalRun();
+        run.filePath = checkFile.getAbsolutePath();
+        String fileName = checkFile.getName().replaceFirst("[.][^.]+$", "");
+        // Signature riêng cho mỗi lần chạy: <tên file>_<yyyyMMddHHmmss>
+        run.signature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
+        // Cache theo tên file (không theo timestamp) để chạy lại cùng file vẫn dùng lại cache
+        run.cacheName = "Local_" + fileName;
+        run.cacheDate = FetchResumeStore.today();
+        run.ignoreCache = isIgnoreCacheOn();
+        startLocalRun(run, false);
+    }
+
+    /** Hộp thoại: file này đang chờ quota. true = chạy tiếp, false = chạy lại từ đầu, null = huỷ. */
+    private Boolean askResumeLocalRun(FetchResumeStore.LocalRun waiting) {
+        javafx.scene.control.ButtonType cont = new javafx.scene.control.ButtonType("Chạy tiếp",
+                javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
+        javafx.scene.control.ButtonType fresh = new javafx.scene.control.ButtonType("Chạy lại từ đầu",
+                javafx.scene.control.ButtonBar.ButtonData.OTHER);
+        javafx.scene.control.ButtonType cancel = new javafx.scene.control.ButtonType("Huỷ",
+                javafx.scene.control.ButtonBar.ButtonData.CANCEL_CLOSE);
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(
+                javafx.scene.control.Alert.AlertType.CONFIRMATION, "", cont, fresh, cancel);
+        alert.setTitle("Run Local Product");
+        alert.setHeaderText("File " + waiting.fileName() + " đang chờ quota để chạy tiếp");
+        alert.setContentText("Đã lấy được " + waiting.successIds.size() + "/" + waiting.totalProducts
+                + " sản phẩm, còn " + pendingPageCount(waiting) + " trang chưa xong.\n\n"
+                + "• Chạy tiếp: chạy các trang còn lại, sản phẩm đã lấy dùng lại cache (không tốn request).\n"
+                + "• Chạy lại từ đầu: chạy lại cả file như lượt mới.");
+        java.util.Optional<javafx.scene.control.ButtonType> picked = alert.showAndWait();
+        if (!picked.isPresent() || picked.get() == cancel) return null;
+        return picked.get() == cont;
+    }
+
+    /** Số trang của file chưa chạy xong (đọc lại file; đọc lỗi thì -1). */
+    private static int pendingPageCount(FetchResumeStore.LocalRun run) {
+        try {
+            int pending = 0;
+            for (ProductPage page : ExcelReader.readProductIdsFromExcel(run.filePath)) {
+                if (!run.donePages.contains(page.getPageNumber())) pending++;
+            }
+            return pending;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /**
+     * Chạy Run Local Product: lượt mới, hoặc chạy tiếp lượt dừng vì hết quota (cùng signature, cùng ngày cache,
+     * bỏ qua các trang đã xong). FX thread; đã gọi prepareRunSettings.
+     * @return true nếu đã đưa ít nhất một trang vào chạy
+     */
+    private boolean startLocalRun(FetchResumeStore.LocalRun run, boolean auto) {
+        boolean resume = !run.donePages.isEmpty() || !run.successIds.isEmpty() || !run.failIds.isEmpty();
         try {
             // Sử dụng SimpleExcelReader để đọc file
-            ArrayList<ProductPage> pages = ExcelReader.readProductIdsFromExcel(productIdsFilePath);
-            String fileName = new File(productIdsFilePath).getName().replaceFirst("[.][^.]+$", "");
-            
+            ArrayList<ProductPage> pages = ExcelReader.readProductIdsFromExcel(run.filePath);
+
             if (pages.isEmpty()) {
-                AlertUtil.showAlert("Info", "No product IDs found in the file!");
-                return;
+                if (auto) {
+                    FetchResumeStore.clearLocalRun();
+                    statusLabel.setVisible(true);
+                    statusLabel.setText("Không chạy tiếp được Run Local Product: file " + run.fileName() + " không còn product ID.");
+                } else {
+                    AlertUtil.showAlert("Info", "No product IDs found in the file!");
+                }
+                return false;
             }
 
             // Chỉ quản lý Stop riêng khi chưa bấm Start (không ở chế độ socket)
@@ -1051,48 +1204,65 @@ public class OldHomePanelController {
                 onDone = () -> Platform.runLater(() -> onLocalTaskDone(runId));
             }
 
-            // {region, locale, googleSheetId} từ sheet Config của file ID (có giá trị mặc định)
-            String[] localConfig = ExcelReader.readLocalRunConfig(productIdsFilePath);
+            // {region, locale, googleSheetId} từ sheet Config của file ID (có giá trị mặc định); chạy tiếp thì giữ như lượt đầu
+            if (run.region == null) {
+                String[] localConfig = ExcelReader.readLocalRunConfig(run.filePath);
+                run.region = localConfig[0];
+                run.locale = localConfig[1];
+                run.sheetId = localConfig[2];
+            }
             // title/images theo ID: sản phẩm có đủ id + title + images thì gọi getProduct/v3, còn lại gọi v2
             java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos =
-                    ExcelReader.readLocalProductInfos(productIdsFilePath);
+                    ExcelReader.readLocalProductInfos(run.filePath);
             System.out.println("Run Local Product: " + localProductInfos.size() + " products have id + title + images (getProduct/v3)");
-            System.out.println("Run Local Product region=" + localConfig[0] + " locale=" + localConfig[1] + " googleSheetId=" + localConfig[2]);
-
-            // Signature riêng cho mỗi lần chạy: <tên file>_<yyyyMMddHHmmss>
-            String runSignature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
-            // Cache theo tên file (không theo timestamp) để chạy lại cùng file vẫn dùng lại cache
-            String localCacheName = "Local_" + fileName;
-            System.out.println("Run Local Product signature=" + runSignature);
+            System.out.println("Run Local Product region=" + run.region + " locale=" + run.locale + " googleSheetId=" + run.sheetId);
+            System.out.println("Run Local Product signature=" + run.signature + (resume ? " (resume, cache " + run.cacheDate + ")" : ""));
 
             // Tiến độ: thành công / tổng số sản phẩm trong file
             int totalProducts = 0;
             for (ProductPage productPage : pages) {
                 totalProducts += productPage.getIds().size();
             }
-            startLocalProgress(totalProducts);
+            run.totalProducts = totalProducts;
+            startLocalProgress(totalProducts, run);
             final int progressRunId = localProgressRunId;
             com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener =
-                    (productId, success, error) -> Platform.runLater(() -> onLocalProductResult(progressRunId, success));
+                    (productId, success, error) -> Platform.runLater(() -> onLocalProductResult(progressRunId, productId, success));
 
+            activeLocalRun = run;
+            // Lượt đang chạy thì không còn "chờ quota"; hết quota lần nữa thì lưu lại
+            FetchResumeStore.clearLocalRun();
             int submitted = 0;
             for (ProductPage productPage : pages) {
+                if (run.donePages.contains(productPage.getPageNumber())) continue;
                 // linkSheetId = GoogleSheetID để gọi ggsheet/updateCrawlSignature (kèm thông tin store)
-                if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(), false, true, onDone, localConfig[0], localConfig[1], localCacheName, productResultListener, localProductInfos, null, false)) {
+                if (startCrawling(run.signature, run.sheetId, productPage.getPageNumber(), productPage.getIds(), false, true, onDone, run.region, run.locale, run.cacheName, productResultListener, localProductInfos, null, run.ignoreCache, run.cacheDate)) {
                     submitted++;
                 }
             }
             if (submitted == 0) {
+                activeLocalRun = null;
                 finishLocalProgress(null);
             }
 
             if (manageLocal && submitted > 0) {
                 localPendingTasks += submitted;
                 enterLocalRunningState();
+                if (resume) {
+                    statusLabel.setText((auto ? "Có quota: tự chạy tiếp" : "Chạy tiếp") + " Run Local Product (file "
+                            + run.fileName() + ", " + submitted + " trang còn lại)...");
+                }
             }
+            return submitted > 0;
         } catch (Exception e) {
-            AlertUtil.showError("Error", "Failed to read product IDs file: " + e.getMessage());
+            if (auto) {
+                statusLabel.setVisible(true);
+                statusLabel.setText("Không chạy tiếp được Run Local Product (file " + run.fileName() + "): " + e.getMessage());
+            } else {
+                AlertUtil.showError("Error", "Failed to read product IDs file: " + e.getMessage());
+            }
             e.printStackTrace();
+            return false;
         }
     }
 
@@ -1367,37 +1537,61 @@ public class OldHomePanelController {
      * (thread cũ không còn đẩy trạng thái lên nữa). Chạy trên FX thread.
      */
     private void markUnfinishedTasksStopped() {
+        markUnfinishedTasks("Stop");
+    }
+
+    /**
+     * Bỏ khỏi bảng trạng thái các dòng chưa xong (Chờ quota, Stop) của những lần chạy trước của cùng file
+     * (signature = tên file + "_" + yyyyMMddHHmmss). FX thread.
+     */
+    void removeStaleFileRows(String fileName) {
+        java.util.regex.Pattern sameFile = java.util.regex.Pattern.compile(
+                java.util.regex.Pattern.quote(fileName) + "_\\d{14}");
+        crawlTaskList.removeIf(task -> {
+            String progress = task.getProgress();
+            boolean stale = task.getSignature() != null && sameFile.matcher(task.getSignature()).matches()
+                    && (WAIT_QUOTA_LABEL.equals(progress) || "Stop".equals(progress));
+            if (stale) crawlTaskMap.remove(task.getSignature() + "_" + task.getPageNumber());
+            return stale;
+        });
+    }
+
+    /** Các page đang chạy / đang chờ chuyển thành {@code label} (Stop, Chờ quota). FX thread. */
+    private void markUnfinishedTasks(String label) {
         for (CrawlTaskStatus task : crawlTaskList) {
             String progress = task.getProgress();
             if (progress == null
                     || "Waiting".equals(progress)
                     || "...".equals(progress)
                     || (progress.endsWith("%") && !progress.endsWith("100%"))) {
-                task.setProgress("Stop");
+                task.setProgress(label);
             }
         }
     }
 
-    /** Bắt đầu đếm tiến độ cho lần Run Local Product mới. Chạy trên FX thread. */
-    private void startLocalProgress(int totalProducts) {
+    /** Bắt đầu đếm tiến độ cho lần Run Local Product (chạy tiếp: đếm tiếp từ số đã lưu). Chạy trên FX thread. */
+    private void startLocalProgress(int totalProducts, FetchResumeStore.LocalRun run) {
         localProgressRunId++;
         localTotalProducts = totalProducts;
-        localSuccessCount = 0;
-        localFailCount = 0;
+        localSuccessIds.clear();
+        localFailIds.clear();
+        localSuccessIds.addAll(run.successIds);
+        localFailIds.addAll(run.failIds);
         localProgressBox.setVisible(true);
         localProgressBox.setManaged(true);
         updateLocalProgressUi(null);
     }
 
     /** Kết quả 1 sản phẩm từ thread crawl (đã chuyển sang FX thread). */
-    private void onLocalProductResult(int runId, boolean success) {
+    private void onLocalProductResult(int runId, String productId, boolean success) {
         if (runId != localProgressRunId) {
             return; // kết quả của lần chạy cũ
         }
         if (success) {
-            localSuccessCount++;
-        } else {
-            localFailCount++;
+            localSuccessIds.add(productId);
+            localFailIds.remove(productId);
+        } else if (!localSuccessIds.contains(productId)) {
+            localFailIds.add(productId);
         }
         updateLocalProgressUi(null);
     }
@@ -1411,7 +1605,7 @@ public class OldHomePanelController {
     }
 
     private void updateLocalProgressUi(String finishedNote) {
-        localProgressLabel.setText("Thành công: " + localSuccessCount + "/" + localTotalProducts + " sản phẩm");
+        localProgressLabel.setText("Thành công: " + localSuccessIds.size() + "/" + localTotalProducts + " sản phẩm");
     }
 
     // Chạy trên FX thread
@@ -1421,6 +1615,7 @@ public class OldHomePanelController {
         }
         localPendingTasks--;
         if (localPendingTasks <= 0) {
+            activeLocalRun = null;
             exitLocalRunningState("Run Local Product hoàn tất!");
         }
     }
@@ -1534,7 +1729,7 @@ public class OldHomePanelController {
         }
 
         @Override
-        public String runFileBlocking(File file, boolean ignoreCache, com.phanduy.aliexscrap.interfaces.ProductResultListener listener) throws InterruptedException {
+        public String runFileBlocking(File file, boolean ignoreCache, String cacheDate, com.phanduy.aliexscrap.interfaces.ProductResultListener listener) throws InterruptedException {
             String path = file.getAbsolutePath();
             ArrayList<ProductPage> pages;
             try {
@@ -1552,6 +1747,9 @@ public class OldHomePanelController {
             String fileName = file.getName().replaceFirst("[.][^.]+$", "");
             String runSignature = fileName + "_" + new java.text.SimpleDateFormat("yyyyMMddHHmmss").format(new java.util.Date());
             String localCacheName = "Local_" + fileName;
+            // Mỗi lần chạy file là một signature mới: dòng "Chờ quota" / "Stop" của lần chạy trước cùng file không
+            // còn ai cập nhật, bỏ đi để bảng chỉ còn dòng của lần chạy này
+            Platform.runLater(() -> removeStaleFileRows(fileName));
 
             // Stop / Clear / mất license đều gọi CrawlExecutor.shutdownNow() → tăng generation → thoát chờ
             int generation = CrawlExecutor.getRunGeneration();
@@ -1562,7 +1760,8 @@ public class OldHomePanelController {
                     if (startCrawling(runSignature, localConfig[2], productPage.getPageNumber(), productPage.getIds(),
                             false, true, done::release, localConfig[0], localConfig[1], localCacheName,
                             listener, localProductInfos,
-                            pages.size() == 1 ? fileName : fileName + "_page" + productPage.getPageNumber(), ignoreCache)) {
+                            pages.size() == 1 ? fileName : fileName + "_page" + productPage.getPageNumber(), ignoreCache,
+                            cacheDate)) {
                         submitted++;
                     }
                 }
@@ -1595,6 +1794,11 @@ public class OldHomePanelController {
         }
 
         @Override
+        public boolean isQuotaLimited() {
+            return quotaLimited;
+        }
+
+        @Override
         public void stopExternalRun() {
             CrawlExecutor.shutdownNow();
             Platform.runLater(OldHomePanelController.this::markUnfinishedTasksStopped);
@@ -1624,6 +1828,8 @@ public class OldHomePanelController {
         }
 
         if (isRunning) {
+            // Bấm Stop: không tự chạy tiếp các trang đang chờ quota nữa (vẫn còn trong extension cache)
+            clearExtensionWaiting();
             isRunning = false;
             startButton.setText(START_LABEL);
             syncCache.setDisable(true);
@@ -1643,8 +1849,13 @@ public class OldHomePanelController {
             return;
         }
 
+        startExtensionMode();
+    }
+
+    /** Bật chế độ Start (nhận trang từ chrome extension). FX thread. @return false nếu cấu hình chưa hợp lệ */
+    private boolean startExtensionMode() {
         if (!prepareRunSettings()) {
-            return;
+            return false;
         }
 
         startButton.setText(STOP_LABEL);
@@ -1657,6 +1868,7 @@ public class OldHomePanelController {
         
         // Bật auto reconnect khi start
         setAutoReconnect(true);
+        return true;
 //        initSocket();
 //        client.connect();
     }
@@ -1664,13 +1876,13 @@ public class OldHomePanelController {
     /** Chạy theo trang extension gửi về (socket) hoặc trang trong cache; productInfos có title + ảnh thì gọi v3. */
     private void startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote,
                                Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> productInfos) {
-        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, productInfos, null, false);
+        startCrawling(signature, linkSheetId, pageNumber, listProducts, fromRemote, false, null, null, null, null, null, productInfos, null, false, null);
     }
 
     /**
      * @return true nếu task đã được đưa vào executor
      */
-    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener, java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos, String outputFileName, boolean ignoreCache) {
+    private boolean startCrawling(String signature, String linkSheetId, String pageNumber, ArrayList<String> listProducts, boolean fromRemote, boolean isLocalRun, Runnable onDone, String localRegion, String localLocale, String localCacheName, com.phanduy.aliexscrap.interfaces.ProductResultListener productResultListener, java.util.Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> localProductInfos, String outputFileName, boolean ignoreCache, String cacheDate) {
         downloadImageLabel.setText("");
         DownloadManager.getInstance().clearData();
 
@@ -1740,12 +1952,18 @@ public class OldHomePanelController {
             crawlThread.setLocalProductInfos(localProductInfos);
             // Ignore Cache (Configs) áp dụng cho mọi cách lấy sản phẩm: Run, Run Local Product, chrome extension
             crawlThread.setIgnoreCache(ignoreCache || isIgnoreCacheOn());
+            // Chạy tiếp sau khi hết quota: dùng lại cache của ngày đã chạy (sản phẩm đã lấy không tốn request lại)
+            crawlThread.setCacheDate(cacheDate);
             if (isLocalRun) {
                 crawlThread.setLocalRunInfo(localRegion, localLocale, localCacheName);
                 crawlThread.setOutputFileName(outputFileName);
                 crawlThread.setProductResultListener(productResultListener);
             }
-            CrawlExecutor.executeThread(crawlThread, onDone);
+            completedPages.remove(key);
+            CrawlExecutor.executeThread(crawlThread, () -> {
+                if (crawlThread.isPageCompleted()) completedPages.add(key);
+                if (onDone != null) onDone.run();
+            });
             return true;
         } catch (Exception ex) {
             try (java.io.FileWriter fw = new java.io.FileWriter("error.log", true)) {
@@ -1775,20 +1993,8 @@ public class OldHomePanelController {
 
         @Override
         public void onStop(String result) {
-            if (socketManager != null) {
-                socketManager.disconnect();
-                CrawlExecutor.shutdownNow();
-            }
-
-            Platform.runLater(() -> {
-                markUnfinishedTasksStopped();
-                if (isLocalRunning) {
-                    exitLocalRunningState(null);
-                }
-                startButton.setText(START_LABEL);
-                showInvalidInfo(result);
-            });
-
+            // Hết quota request trong ngày: dừng các trang đang chạy, chờ có quota rồi tự chạy tiếp
+            Platform.runLater(() -> onDailyQuotaReached(result));
         }
 
         @Override
@@ -1826,6 +2032,7 @@ public class OldHomePanelController {
     @FXML private HBox searchStatusSlot;
     @FXML private VBox logsSlot;
     @FXML private VBox ignoreCacheSlot;
+    @FXML private VBox autoResumeSlot;
     @FXML private VBox localBlock;
     @FXML private VBox extensionBlock;
     @FXML private HBox clearBox;
@@ -1901,10 +2108,232 @@ public class OldHomePanelController {
     }
     private static final String LOCAL_RUN_LABEL = "Run Local Product";
 
+    // ---------------------------------------------------------------------------------------------
+    // Hết quota request trong ngày: chờ có quota rồi tự chạy tiếp
+
+    /**
+     * Một trang báo hết quota (các trang chạy song song có thể cùng báo): dừng các trang đang chạy, lưu lại
+     * phần chưa xong của luồng đang chạy, chờ có quota. FX thread.
+     */
+    private void onDailyQuotaReached(String message) {
+        System.out.println("Daily quota reached: " + message);
+        quotaLimited = true;
+        // Hub về 0 trước khi dừng: Run của phần Search thấy hết quota thay vì "đã dừng"
+        RemainRequestHub.getInstance().reset(0);
+        CrawlExecutor.shutdownNow();
+        markUnfinishedTasks(WAIT_QUOTA_LABEL);
+        if (isLocalRunning && activeLocalRun != null) {
+            FetchResumeStore.LocalRun run = activeLocalRun;
+            activeLocalRun = null;
+            saveLocalRunForResume(run);
+            exitLocalRunningState(null);
+            statusLabel.setVisible(true);
+            statusLabel.setText("Hết quota request trong ngày. Run Local Product (file " + run.fileName() + ") "
+                    + resumeHint(pendingPageCount(run) + " trang còn lại"));
+        } else if (isRunning && extensionWaiting == null) {
+            FetchResumeStore.Extension ext = new FetchResumeStore.Extension();
+            ext.cacheDate = FetchResumeStore.today();
+            extensionWaiting = ext;
+            FetchResumeStore.saveExtension(ext);
+            statusLabel.setVisible(true);
+            statusLabel.setText("Hết quota request trong ngày. Chrome extension "
+                    + resumeHint("các trang chưa xong (kể cả trang extension gửi thêm)"));
+        }
+        if (!crawlTaskList.isEmpty()) {
+            clearButton.setDisable(false);
+        }
+    }
+
+    /** "sẽ tự chạy tiếp ... khi có quota", hoặc cách chạy tiếp bằng tay khi đã tắt ô Tự chạy tiếp. */
+    private String resumeHint(String what) {
+        return isAutoResumeEnabled()
+                ? "sẽ tự chạy tiếp " + what + " khi có quota (tool kiểm tra mỗi " + QUOTA_CHECK_MINUTES
+                + " phút, kể cả khi tắt app rồi mở lại)."
+                : "đang chờ quota: bật ô Tự chạy tiếp, hoặc khi có quota thì bấm lại nút để chạy tiếp " + what + ".";
+    }
+
+    /** Lưu lượt Run Local Product để chạy tiếp: các trang đã xong và id đã lấy / lỗi. */
+    private void saveLocalRunForResume(FetchResumeStore.LocalRun run) {
+        String prefix = run.signature + "_";
+        for (String key : completedPages) {
+            if (key.startsWith(prefix)) {
+                String page = key.substring(prefix.length());
+                if (!run.donePages.contains(page)) run.donePages.add(page);
+            }
+        }
+        run.successIds = new ArrayList<>(localSuccessIds);
+        run.failIds = new ArrayList<>(localFailIds);
+        FetchResumeStore.saveLocalRun(run);
+    }
+
+    /** Trang extension gửi về lúc đang chờ quota: lưu vào extension cache, hiện "Chờ quota". Thread socket. */
+    private void queueExtensionPage(String signature, String pageNumber, ArrayList<String> listProducts,
+                                    Map<String, com.phanduy.aliexscrap.model.LocalProductInfo> productInfos) {
+        Utils.saveProducts(signature, pageNumber, listProducts, productInfos);
+        String key = signature + "_" + pageNumber;
+        Platform.runLater(() -> {
+            CrawlTaskStatus status = crawlTaskMap.get(key);
+            if (status == null) {
+                status = new CrawlTaskStatus(signature, Integer.parseInt(pageNumber), WAIT_QUOTA_LABEL);
+                crawlTaskMap.put(key, status);
+                crawlTaskList.add(status);
+            } else {
+                status.setProgress(WAIT_QUOTA_LABEL);
+            }
+        });
+    }
+
+    private void clearExtensionWaiting() {
+        extensionWaiting = null;
+        FetchResumeStore.clearExtension();
+    }
+
+    /** Ô "Tự chạy tiếp" ở Configs (block Tìm kiếm sản phẩm): dùng chung cho Search, Run, Run Local Product, extension. */
+    private boolean isAutoResumeEnabled() {
+        return searchPanelController == null || searchPanelController.isAutoResumeEnabled();
+    }
+
+    /** Mở app: lượt Run Local Product / chrome extension dừng vì hết quota trước khi tắt app thì chờ chạy tiếp. */
+    private void restoreWaitingRuns() {
+        extensionWaiting = FetchResumeStore.loadExtension();
+        FetchResumeStore.LocalRun run = FetchResumeStore.loadLocalRun();
+        if (run != null) {
+            localTotalProducts = run.totalProducts;
+            localSuccessIds.clear();
+            localSuccessIds.addAll(run.successIds);
+            localProgressBox.setVisible(true);
+            localProgressBox.setManaged(true);
+            updateLocalProgressUi(null);
+        }
+        String note = waitingNote();
+        if (!note.isEmpty()) {
+            statusLabel.setVisible(true);
+            statusLabel.setText(note.trim());
+        }
+    }
+
+    /** Mô tả các lượt đang chờ quota (rỗng nếu không có), để ghi kèm thông báo hết quota. */
+    private String waitingNote() {
+        StringBuilder sb = new StringBuilder();
+        FetchResumeStore.LocalRun run = FetchResumeStore.loadLocalRun();
+        if (run != null) {
+            sb.append(" Run Local Product (file ").append(run.fileName()).append(") ")
+                    .append(resumeHint(pendingPageCount(run) + " trang còn lại"));
+        }
+        if (extensionWaiting != null) {
+            sb.append(" Chrome extension ").append(resumeHint("các trang còn trong extension cache"));
+        }
+        return sb.toString();
+    }
+
+    /** Mỗi 10 phút: đang hết quota thì hỏi lại server (checkInfo, không tốn request); có quota thì chạy tiếp. */
+    private void onQuotaTick() {
+        // Số request còn lại về 0 (kể cả do Search báo) cũng hỏi lại server: có quota thì mở lại Bảng điều khiển
+        if (isQuotaExhausted() || !isAppInfoReady) {
+            probeQuota();
+        } else {
+            tryResumeWaiting();
+        }
+    }
+
+    /** checkInfo chạy nền, không hiện popup: có quota thì cập nhật như lúc mở app (rồi tự chạy tiếp lượt đang chờ). */
+    private void probeQuota() {
+        if (!quotaProbing.compareAndSet(false, true)) return;
+        ThreadManager.getInstance().submitTask(() -> {
+            try {
+                CheckInfoResponse info = ApiCall.getInstance().checkInfo(new CheckInfoReq(
+                        VersionUtils.getAppVersionFromResource(), ComputerIdentifier.getDiskSerialNumber(), "newpltool"));
+                if (info != null && info.getResultCode() == 1 && info.getRemainRequest() > 0) {
+                    Platform.runLater(() -> {
+                        statusLabel.setVisible(false);
+                        statusLabel.setText("");
+                        updateAppInfo(info); // RemainRequestHub.reset → các lượt đang chờ quota chạy tiếp
+                    });
+                }
+            } catch (Exception e) {
+                System.out.println("Quota check failed: " + e.getMessage());
+            } finally {
+                quotaProbing.set(false);
+            }
+        });
+    }
+
+    /**
+     * FX thread: có quota, socket đã kết nối và không block nào đang chạy thì chạy tiếp lượt đang chờ quota:
+     * chrome extension (các trang trong extension cache) hoặc Run Local Product (các trang chưa xong).
+     * Run của phần Search do SearchProductsController tự chạy tiếp.
+     */
+    private void tryResumeWaiting() {
+        if (quotaLimited || !isAppInfoReady || RemainRequestHub.getInstance().get() <= 0) return;
+        if (!isAutoResumeEnabled()) return;
+        if (socketManager == null || !socketManager.isConnected()) return;
+        if (isLocalRunning || isExternalRunning) return;
+        if (searchPanelController != null && (searchPanelController.isSearchBusy() || searchPanelController.isFetchBusy())) return;
+        if (extensionWaiting != null) {
+            resumeExtension();
+            return;
+        }
+        if (isRunning) return;
+        FetchResumeStore.LocalRun run = FetchResumeStore.loadLocalRun();
+        if (run == null) return;
+        String error = autoResumeConfigError();
+        if (error != null) {
+            reportAutoResumeError("Run Local Product (file " + run.fileName() + ")", error);
+            return;
+        }
+        lastAutoResumeError = null;
+        if (prepareRunSettings()) startLocalRun(run, true);
+    }
+
+    /** Chạy tiếp các trang của chrome extension (bật lại Start nếu app đã được mở lại). FX thread. */
+    private void resumeExtension() {
+        FetchResumeStore.Extension ext = extensionWaiting;
+        if (!isRunning) {
+            String error = autoResumeConfigError();
+            if (error != null) {
+                reportAutoResumeError("chrome extension", error);
+                return;
+            }
+            if (!startExtensionMode()) return;
+        }
+        lastAutoResumeError = null;
+        clearExtensionWaiting();
+        ArrayList<ProductPage> pending = Utils.loadCacheData();
+        statusLabel.setVisible(true);
+        statusLabel.setText(pending == null || pending.isEmpty()
+                ? "Có quota trở lại. Chờ nhận tín hiệu từ extension hoặc run local cache!"
+                : "Có quota: tự chạy tiếp " + pending.size() + " trang của chrome extension...");
+        syncCache(false, ext.cacheDate);
+    }
+
+    /** Lỗi cấu hình khiến không tự chạy tiếp được (không hiện popup). */
+    private String autoResumeConfigError() {
+        String error = validateConfigAndTemplate();
+        if (error != null) return error;
+        if (StringUtils.isEmpty(FileOpener.getFileNameWithoutExtension(outputField.getText()))) {
+            return "Output folder not selected!";
+        }
+        return null;
+    }
+
+    private void reportAutoResumeError(String what, String error) {
+        String text = "Có quota nhưng chưa tự chạy tiếp được " + what + ": " + error
+                + " Sửa cấu hình rồi tool sẽ thử lại sau " + QUOTA_CHECK_MINUTES + " phút.";
+        if (text.equals(lastAutoResumeError)) return;
+        lastAutoResumeError = text;
+        statusLabel.setVisible(true);
+        statusLabel.setText(text);
+    }
+
     /**
      * Bảng điều khiển: block nào đang chạy thì các block còn lại bị khoá (mờ đi), tránh bấm nhầm.
      * Block đang chạy vẫn bấm được để Stop. Gọi lại mỗi khi một block bắt đầu / dừng.
      */
+    /** Hết quota request trong ngày: server báo hết, hoặc số request còn lại về 0. */
+    private boolean isQuotaExhausted() {
+        return quotaLimited || RemainRequestHub.getInstance().get() == 0;
+    }
+
     private void refreshControlBlocks() {
         if (!Platform.isFxApplicationThread()) {
             Platform.runLater(this::refreshControlBlocks);
@@ -1916,10 +2345,13 @@ public class OldHomePanelController {
         boolean local = isLocalRunning;
         boolean extension = isRunning;
         boolean any = search || fetch || local || extension;
-        searchControlSlot.setDisable(any && !search);
-        fetchControlSlot.setDisable(any && !fetch);
-        localBlock.setDisable(any && !local);
-        extensionBlock.setDisable(any && !extension);
+        // Hết quota request trong ngày: khoá hết các block chạy (Hide/Show Configs vẫn bấm được). Lượt đang chờ quota
+        // tự chạy tiếp khi có quota (ô Tự chạy tiếp), lúc đó các block mở lại
+        boolean noQuota = isQuotaExhausted();
+        searchControlSlot.setDisable(noQuota || any && !search);
+        fetchControlSlot.setDisable(noQuota || any && !fetch);
+        localBlock.setDisable(noQuota || any && !local);
+        extensionBlock.setDisable(noQuota || any && !extension);
         // Bảng trạng thái (cột Logs) luôn xem được; Clear dừng cả CrawlExecutor nên khoá khi Run đang chạy
         if (clearBox != null) clearBox.setDisable(fetch);
     }
@@ -1947,6 +2379,7 @@ public class OldHomePanelController {
         searchStatusSlot.getChildren().setAll(b.status);
         logsSlot.getChildren().setAll(b.logs);
         ignoreCacheSlot.getChildren().setAll(b.ignoreCache);
+        autoResumeSlot.getChildren().setAll(b.autoResume);
         searchPanelController.setBusyListener(this::refreshControlBlocks);
         searchPanelController.setOtherBlockBusy(() -> isLocalRunning || isRunning);
     }

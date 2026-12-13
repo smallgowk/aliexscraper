@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import com.phanduy.aliexscrap.api.ApiClient;
 import com.phanduy.aliexscrap.api.ApiResponse;
 import com.phanduy.aliexscrap.api.ApiService;
+import com.phanduy.aliexscrap.controller.FetchResumeStore;
 import com.phanduy.aliexscrap.controller.RemainRequestHub;
 import com.phanduy.aliexscrap.controller.SocketManager;
 import com.phanduy.aliexscrap.interfaces.LocalFileRunner;
@@ -232,14 +233,18 @@ public class SearchProductsController {
         public final Node status;
         public final Node logs;
         public final Node ignoreCache;
+        /** Ô Tự chạy tiếp: setting chung, nằm ngay dưới Disk SN. */
+        public final Node autoResume;
 
-        Blocks(Node config, Node searchControl, Node fetchControl, Node status, Node logs, Node ignoreCache) {
+        Blocks(Node config, Node searchControl, Node fetchControl, Node status, Node logs, Node ignoreCache,
+               Node autoResume) {
             this.config = config;
             this.searchControl = searchControl;
             this.fetchControl = fetchControl;
             this.status = status;
             this.logs = logs;
             this.ignoreCache = ignoreCache;
+            this.autoResume = autoResume;
         }
     }
 
@@ -266,13 +271,18 @@ public class SearchProductsController {
         return fetching;
     }
 
+    /** Ô Tự chạy tiếp: dùng chung cho Search, Run, Run Local Product và chrome extension. */
+    public boolean isAutoResumeEnabled() {
+        return autoResumeEnabled;
+    }
+
     private void notifyBusy() {
         if (busyListener != null) busyListener.run();
     }
 
     public Blocks blocks() {
         return new Blocks(searchConfigBlock, searchControlBlock, fetchControlBlock, searchStatusBox, logsBlock,
-                ignoreCacheCheckBox);
+                ignoreCacheCheckBox, autoResumeCheckBox);
     }
 
     private final Preferences prefs = Preferences.userNodeForPackage(SearchProductsController.class);
@@ -408,6 +418,7 @@ public class SearchProductsController {
                 AUTO_RESUME_CHECK_MINUTES, AUTO_RESUME_CHECK_MINUTES, TimeUnit.MINUTES);
         // Lượt tìm dở lần trước (tắt app, hết quota hôm qua...): mở lại để chạy tiếp
         Platform.runLater(this::restoreLastSession);
+        Platform.runLater(this::logWaitingFetch);
 
         outputFolderField.textProperty().addListener((obs, o, n) -> refreshSearchResultsCount());
         refreshSearchResultsCount();
@@ -991,19 +1002,26 @@ public class SearchProductsController {
 
     /** FX thread: đủ điều kiện thì tự chạy tiếp (mỗi 10 phút, khi có quota trở lại, khi socket kết nối, khi mở app). */
     private void tryAutoResume() {
+        // Lượt tìm trước, rồi tới Run (lấy thông tin sản phẩm) đang chờ quota; mỗi lúc chỉ một block chạy
+        if (!trySearchAutoResume()) tryFetchAutoResume();
+    }
+
+    /** @return true nếu đã chạy tiếp lượt tìm (hoặc danh sách từ khóa) */
+    private boolean trySearchAutoResume() {
         KeywordBatch b = loadBatch();
         if (b != null && b.waitingStart && autoResumeEnabled && !running && !fetching && !otherBlockBusy.getAsBoolean()
                 && isSocketConnected()) {
             // Danh sách từ khóa chờ quota để bắt đầu từ khóa tiếp theo (server từ chối thì không tốn request)
             launch(() -> runKeyword(b, b.fresh ? MODE_FRESH : MODE_CONTINUE));
-            return;
+            return true;
         }
         CrawlSession s = session;
-        if (!autoResumeEnabled || running || fetching || s == null || s.jobId == null || s.autoResumeBlocked) return;
+        if (!autoResumeEnabled || running || fetching || s == null || s.jobId == null || s.autoResumeBlocked) return false;
         // Block khác đang chạy: đợi lần kiểm tra sau (mỗi 10 phút), mỗi lúc chỉ một block chạy
-        if (otherBlockBusy.getAsBoolean()) return;
-        if (!isSocketConnected() || !shouldAutoResume(s)) return;
+        if (otherBlockBusy.getAsBoolean()) return false;
+        if (!isSocketConnected() || !shouldAutoResume(s)) return false;
         launch(() -> doResume(s, true));
+        return true;
     }
 
     /** FX thread, lúc mở màn hình: mở lại lượt tìm dở gần nhất (lấy nốt sản phẩm chưa ghi, rồi tự chạy tiếp nếu được). */
@@ -1212,20 +1230,38 @@ public class SearchProductsController {
             AlertUtil.showError("", "Output folder not selected!");
             return;
         }
-        // Đọc file kết quả từ Output Folder\SearchResults, lưu sản phẩm vào Output Folder\SearchProducts
+        // Run đang chờ quota của cùng thư mục: chạy tiếp với cache của ngày đã chạy (sản phẩm đã lấy không tốn request lại)
+        FetchResumeStore.SearchFetch waiting = FetchResumeStore.loadSearchFetch();
+        String cacheDate = waiting != null && sameFolder(waiting.outputFolder, outputFolder) && waiting.cacheDate != null
+                ? waiting.cacheDate : FetchResumeStore.today();
+        String error = startFetch(outputFolder, ignoreCacheCheckBox.isSelected(), cacheDate, false);
+        if (error != null) {
+            AlertUtil.showError("", error);
+        }
+    }
+
+    /**
+     * Bắt đầu Run: đọc file kết quả từ Output Folder\SearchResults, lưu sản phẩm vào Output Folder\SearchProducts.
+     * auto: tự chạy tiếp sau khi hết quota (không hiện popup). FX thread.
+     * @return null nếu đã bắt đầu, ngược lại là lý do không chạy được
+     */
+    private String startFetch(String outputFolder, boolean ignoreCache, String cacheDate, boolean auto) {
         File searchFolder = new File(outputFolder, SEARCH_RESULTS_DIR);
-        if (!searchFolder.isDirectory()) {
-            AlertUtil.showError("", "Chưa có thư mục " + searchFolder.getAbsolutePath() + " (hãy Search trước)!");
-            return;
+        File[] found = searchFolder.isDirectory() ? listSearchResultFiles(searchFolder) : new File[0];
+        if (found.length == 0) {
+            if (auto) {
+                // Không còn file nào chưa chạy: lượt chờ quota coi như xong
+                FetchResumeStore.clearSearchFetch();
+                log("Run đang chờ quota: không còn file nào trong " + searchFolder.getAbsolutePath() + ", thôi chạy tiếp.");
+                return null;
+            }
+            return !searchFolder.isDirectory()
+                    ? "Chưa có thư mục " + searchFolder.getAbsolutePath() + " (hãy Search trước)!"
+                    : "Không có file .xlsx nào trong " + searchFolder.getAbsolutePath() + "!";
         }
         File productFolder = new File(outputFolder, SEARCH_PRODUCTS_DIR);
-        prefs.put("searchOutputFolder", outputFolder);
+        if (!auto) prefs.put("searchOutputFolder", outputFolder);
 
-        File[] found = listSearchResultFiles(searchFolder);
-        if (found.length == 0) {
-            AlertUtil.showAlert("Info", "Không có file .xlsx nào trong " + searchFolder.getAbsolutePath() + "!");
-            return;
-        }
         // Theo thứ tự tạo file (page 1, 2, ...), cùng thời điểm thì theo tên
         List<File> files = new ArrayList<>(Arrays.asList(found));
         files.sort(Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
@@ -1233,16 +1269,19 @@ public class SearchProductsController {
         // Màn hình chính đặt thư mục xuất = SearchProducts (Configs.updateDataPath tự tạo nếu chưa có)
         String error = localFileRunner.beginExternalRun(productFolder.getAbsolutePath());
         if (error != null) {
-            AlertUtil.showError("", error);
-            return;
+            return error;
         }
-        final boolean ignoreCache = ignoreCacheCheckBox.isSelected();
+        fetchResumeError = null;
+        if (auto) {
+            log("Có quota: tự chạy tiếp Run (lấy thông tin các sản phẩm vừa tìm kiếm), " + files.size()
+                    + " file còn trong " + SEARCH_RESULTS_DIR + ".");
+        }
         setFetchingUi(true);
         fetchStopRequested = false;
 
         Thread thread = new Thread(() -> {
             try {
-                runFetch(files, productFolder, ignoreCache);
+                runFetch(files, outputFolder, productFolder, ignoreCache, cacheDate);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 log("Fetch bị ngắt.");
@@ -1258,10 +1297,41 @@ public class SearchProductsController {
         }, "search-fetch-data");
         thread.setDaemon(true);
         thread.start();
+        return null;
+    }
+
+    /** Lý do lần tự chạy tiếp Run trước không chạy được (chỉ ghi log một lần). */
+    private String fetchResumeError;
+
+    /**
+     * FX thread: Run dừng vì hết quota đang chờ, có quota trở lại và không block nào chạy thì tự chạy tiếp các file
+     * còn trong SearchResults (cùng cache của ngày đã chạy).
+     */
+    private void tryFetchAutoResume() {
+        FetchResumeStore.SearchFetch waiting = FetchResumeStore.loadSearchFetch();
+        if (waiting == null || !autoResumeEnabled || running || fetching || restoring || localFileRunner == null) return;
+        if (otherBlockBusy.getAsBoolean() || !isSocketConnected()) return;
+        if (localFileRunner.isQuotaLimited() || RemainRequestHub.getInstance().get() <= 0) return;
+        String error = startFetch(waiting.outputFolder, waiting.ignoreCache, waiting.cacheDate, true);
+        if (error != null && !error.equals(fetchResumeError)) {
+            fetchResumeError = error;
+            log("Có quota nhưng chưa tự chạy tiếp được Run: " + error + " Tool sẽ thử lại sau "
+                    + AUTO_RESUME_CHECK_MINUTES + " phút.");
+        }
+    }
+
+    /** Mở app: báo Run đang chờ quota (lượt dừng vì hết quota trước khi tắt app). */
+    private void logWaitingFetch() {
+        FetchResumeStore.SearchFetch waiting = FetchResumeStore.loadSearchFetch();
+        if (waiting == null) return;
+        log("Run (lấy thông tin các sản phẩm vừa tìm kiếm) đã dừng vì hết quota, đang chờ quota để chạy tiếp các file còn trong "
+                + new File(waiting.outputFolder, SEARCH_RESULTS_DIR).getAbsolutePath() + "."
+                + (autoResumeEnabled ? " Tool sẽ tự chạy tiếp khi có quota." : " Bật ô Tự chạy tiếp, hoặc khi có quota thì bấm Run."));
     }
 
     /** Chạy trên background thread. */
-    private void runFetch(List<File> files, File productFolder, boolean ignoreCache) throws InterruptedException {
+    private void runFetch(List<File> files, String outputFolder, File productFolder, boolean ignoreCache,
+                          String cacheDate) throws InterruptedException {
         int[] fileTotals = new int[files.size()];
         int totalProducts = 0;
         for (int i = 0; i < files.size(); i++) {
@@ -1284,8 +1354,8 @@ public class SearchProductsController {
                 endNote = "Đã dừng";
                 break;
             }
-            if (RemainRequestHub.getInstance().get() == 0) {
-                endNote = "Dừng: đã hết quota request trong ngày";
+            if (RemainRequestHub.getInstance().get() == 0 || localFileRunner.isQuotaLimited()) {
+                endNote = QUOTA_END_NOTE;
                 break;
             }
             File file = files.get(i);
@@ -1295,7 +1365,7 @@ public class SearchProductsController {
             updateFetchProgress(fileIndex, files.size(), success.get(), failed.get(), total);
             log("File " + fileIndex + "/" + files.size() + ": " + file.getName() + " (" + fileTotals[i] + " sản phẩm)");
 
-            String result = localFileRunner.runFileBlocking(file, ignoreCache, (productId, ok, error) -> {
+            String result = localFileRunner.runFileBlocking(file, ignoreCache, cacheDate, (productId, ok, error) -> {
                 if (ok) {
                     success.incrementAndGet();
                     fileSuccess.incrementAndGet();
@@ -1308,7 +1378,7 @@ public class SearchProductsController {
                 }
                 updateFetchProgress(fileIndex, files.size(), success.get(), failed.get(), total);
             });
-            boolean quotaEmpty = RemainRequestHub.getInstance().get() == 0;
+            boolean quotaEmpty = RemainRequestHub.getInstance().get() == 0 || localFileRunner.isQuotaLimited();
             String keepReason = keepInSearchResultsReason(result, fetchStopRequested, fileSuccess.get(),
                     fileFailed.get(), fileTotals[i], quotaEmpty);
             if (result == null && keepReason == null) {
@@ -1325,12 +1395,23 @@ public class SearchProductsController {
                     break;
                 }
                 if (quotaEmpty) {
-                    endNote = "Dừng: đã hết quota request trong ngày";
+                    endNote = QUOTA_END_NOTE;
                     break;
                 }
             } else {
-                log("  → " + result + " (thành công " + fileSuccess.get() + "/" + fileTotals[i] + ")");
-                if (fetchStopRequested || "đã dừng".equals(result)) {
+                // Hết quota thì các trang đang chạy bị dừng: file giữ lại trong SearchResults để chạy tiếp
+                boolean quotaStop = quotaEmpty && !fetchStopRequested;
+                log("  → " + (quotaStop ? "hết quota request giữa chừng, giữ file trong " + SEARCH_RESULTS_DIR : result)
+                        + " (thành công " + fileSuccess.get() + "/" + fileTotals[i] + ")");
+                if (fetchStopRequested) {
+                    endNote = "Đã dừng";
+                    break;
+                }
+                if (quotaStop) {
+                    endNote = QUOTA_END_NOTE;
+                    break;
+                }
+                if ("đã dừng".equals(result)) {
                     endNote = "Đã dừng";
                     break;
                 }
@@ -1340,7 +1421,23 @@ public class SearchProductsController {
         log((endNote == null ? "Hoàn tất" : endNote) + " Fetch: " + filesDone + "/" + files.size()
                 + " file, thành công " + success.get() + "/" + total + " sản phẩm"
                 + (failed.get() > 0 ? ", lỗi " + failed.get() : ""));
+        if (QUOTA_END_NOTE.equals(endNote)) {
+            // Chờ có quota: chạy tiếp các file còn trong SearchResults, dùng lại cache của ngày đã chạy
+            FetchResumeStore.SearchFetch waiting = new FetchResumeStore.SearchFetch();
+            waiting.outputFolder = outputFolder;
+            waiting.ignoreCache = ignoreCache;
+            waiting.cacheDate = cacheDate;
+            FetchResumeStore.saveSearchFetch(waiting);
+            log(autoResumeEnabled
+                    ? "→ Tool sẽ tự chạy tiếp Run khi có quota (kiểm tra mỗi " + AUTO_RESUME_CHECK_MINUTES
+                    + " phút, kể cả khi tắt app rồi mở lại); sản phẩm đã lấy dùng lại cache, không tốn request lại."
+                    : "→ Bật ô Tự chạy tiếp để tool tự chạy tiếp khi có quota, hoặc khi có quota thì bấm Run.");
+        } else {
+            FetchResumeStore.clearSearchFetch();
+        }
     }
+
+    private static final String QUOTA_END_NOTE = "Dừng: đã hết quota request trong ngày.";
 
     /** Chuyển file search đã Fetching xong sang SearchResultFetched (cùng thư mục Output). */
     private void moveToFetched(File file, File fetchedFolder) {

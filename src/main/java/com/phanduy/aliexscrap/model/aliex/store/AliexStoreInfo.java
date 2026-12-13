@@ -246,9 +246,15 @@ public class AliexStoreInfo extends BaseStoreInfo{
     }
     
     public String getKeyCache(HashMap<String, String> toolParams) {
+        return getKeyCache(toolParams, null);
+    }
+
+    /** cacheDate (ddMMyyyy): chạy tiếp sau khi hết quota thì dùng lại cache của ngày đã chạy; null = hôm nay. */
+    public String getKeyCache(HashMap<String, String> toolParams, String cacheDate) {
         StringBuilder sb = new StringBuilder(storeSign);
-        SimpleDateFormat sdf = new SimpleDateFormat("ddMMyyyy");
-        sb.append("_").append(sdf.format(new Date())).append("_").append(hashCode()).append("_").append(toolParams.hashCode());
+        String date = cacheDate != null && !cacheDate.isEmpty() ? cacheDate
+                : new SimpleDateFormat("ddMMyyyy").format(new Date());
+        sb.append("_").append(date).append("_").append(hashCode()).append("_").append(toolParams.hashCode());
         return sb.toString();
     }
 

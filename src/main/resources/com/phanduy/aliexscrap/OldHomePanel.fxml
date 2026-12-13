@@ -6,7 +6,7 @@
 <?import javafx.scene.layout.*?>
 <?import javafx.util.Callback?>
 <!-- Một màn hình, 3 cột:
-     - Configs (trái): Disk SN và 4 block cấu hình.
+     - Configs (trái): Disk SN, ô Tự chạy tiếp và 4 block cấu hình.
      - Bảng điều khiển (giữa): 4 block chạy, dưới cùng là thông báo chung (request còn lại, socket).
      - Logs (phải): co giãn theo cửa sổ.
      Các block của phần Search (SearchProductsPanel.fxml) được gắn vào các ô *Slot khi mở màn hình
@@ -33,6 +33,8 @@
                 <Label text="Disk SN:" minWidth="125"/>
                 <TextField fx:id="diskField" HBox.hgrow="ALWAYS" editable="false"/>
             </HBox>
+            <!-- Ô Tự chạy tiếp khi có quota (setting chung, do SearchProductsController quản lý) -->
+            <VBox fx:id="autoResumeSlot"/>
 
             <!-- Cấu hình cho chức năng tìm kiếm (phần Search) -->
             <VBox fx:id="searchConfigSlot">

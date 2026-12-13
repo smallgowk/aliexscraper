@@ -127,6 +127,23 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
         CacheSvs.getInstance().saveProductInfo(new TransformCrawlResponse(productId), keyCache);
     }
 
+    /**
+     * Ngày của cache sản phẩm (ddMMyyyy). Chạy tiếp sau khi hết quota (thường đã sang ngày mới): dùng lại cache
+     * của ngày đã chạy để sản phẩm lấy được hôm trước không phải gọi lại server. null = hôm nay.
+     */
+    private String cacheDate;
+
+    public void setCacheDate(String cacheDate) {
+        this.cacheDate = cacheDate;
+    }
+
+    /** Trang đã chạy hết và đã đưa vào ghi file. */
+    private volatile boolean pageCompleted;
+
+    public boolean isPageCompleted() {
+        return pageCompleted;
+    }
+
     public void setLocalRunInfo(String region, String locale, String cacheName) {
         if (region != null && !region.isEmpty()) this.localRegion = region;
         if (locale != null && !locale.isEmpty()) this.localLocale = locale;
@@ -140,10 +157,11 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
      */
     private String getKeyCache(AliexStoreInfo aliexStoreInfo) {
         if (isLocalRun && !StringUtils.isEmpty(localCacheName)) {
-            String date = new java.text.SimpleDateFormat("ddMMyyyy").format(new java.util.Date());
+            String date = !StringUtils.isEmpty(cacheDate) ? cacheDate
+                    : new java.text.SimpleDateFormat("ddMMyyyy").format(new java.util.Date());
             return localCacheName + "_" + date + "_" + toolParams.hashCode() + "_" + localRegion + "_" + localLocale;
         }
-        String key = aliexStoreInfo.getKeyCache(toolParams);
+        String key = aliexStoreInfo.getKeyCache(toolParams, cacheDate);
         return isLocalRun ? key + "_" + localRegion + "_" + localLocale : key;
     }
 
@@ -323,6 +341,7 @@ public class ProcessCrawlRapidNoCrawlThread extends Thread {
 //                System.out.println("" + ex.getMessage());
 //            }
             if (result) {
+                pageCompleted = true;
                 pushState(signature, pageNumber, "Done");
                 Utils.removeSignatureCache(signature, pageNumber);
             }

@@ -477,6 +477,7 @@ public class OldHomePanelController {
         prefs.putBoolean("Latest", checkInfoResponse.isLatest());
         prefs.put("LatestVersion", checkInfoResponse.getLatestVersion());
         prefs.put("owner", checkInfoResponse.getOwner());
+        showUpdateSoftwareState();
 
         remainRequest.setText("" + checkInfoResponse.getRemainRequest());
         remainRequest.setVisible(true);
@@ -676,50 +677,60 @@ public class OldHomePanelController {
                 () -> {
                     boolean confirmed = AlertUtil.showConfirmDialog("", message);
                     if (confirmed) {
-                        // Auto-update logic: tải về và chạy file installer mới, có progress dialog
-                        String url = "https://iamhere.vn/AliexScrapInstaller-" + latestVersion + ".exe";
-                        String downloads = System.getProperty("user.home") + File.separator + "Downloads";
-                        File downloadsDir = new File(downloads);
-                        if (!downloadsDir.exists()) downloadsDir.mkdirs();
-                        String installer = downloads + File.separator + "AliexScrapInstaller-" + latestVersion + ".exe";
-
-                        DownloadTask task = new DownloadTask(url, installer);
-                        ProgressBar progressBar = new ProgressBar();
-                        progressBar.progressProperty().bind(task.progressProperty());
-                        Stage dialogStage = new Stage();
-                        dialogStage.initModality(Modality.APPLICATION_MODAL);
-                        dialogStage.setTitle("Đang tải bản cập nhật...");
-                        VBox vbox = new VBox(10, new Label("Đang tải bản cập nhật..."), progressBar);
-                        vbox.setPadding(new Insets(20));
-                        vbox.setAlignment(Pos.CENTER);
-                        dialogStage.setScene(new Scene(vbox, 350, 100));
-                        dialogStage.setResizable(false);
-
-                        task.setOnSucceeded(e -> {
-                            dialogStage.close();
-                            try {
-                                String absPath = new java.io.File(installer).getAbsolutePath();
-                                Runtime.getRuntime().exec("cmd /c start \"\" \"" + absPath + "\"");
-                                System.exit(0);
-                            } catch (Exception ex) {
-                                AlertUtil.showError("Lỗi", "Không thể chạy file cài đặt: " + ex.getMessage());
-                                Platform.exit();
-                            }
-                        });
-                        task.setOnFailed(e -> {
-                            dialogStage.close();
-                            Throwable ex = task.getException();
-                            if (ex != null) ex.printStackTrace();
-                            AlertUtil.showError("Lỗi", "Không thể tải file cập nhật!");
-                            Platform.exit();
-                        });
-                        new Thread(task).start();
-                        dialogStage.showAndWait();
+                        downloadAndInstall(latestVersion, true);
                     } else {
                         Platform.exit();
                     }
                 }
         );
+    }
+
+    /**
+     * Tải file cài đặt bản latestVersion (có thanh tiến độ) về Downloads, chạy nó rồi thoát app.
+     * exitOnFailure: bản đang dùng không còn hợp lệ thì tải lỗi cũng thoát; cập nhật tự chọn thì vẫn dùng tiếp.
+     */
+    private void downloadAndInstall(String latestVersion, boolean exitOnFailure) {
+        String url = "https://iamhere.vn/AliexScrapInstaller-" + latestVersion + ".exe";
+        String downloads = System.getProperty("user.home") + File.separator + "Downloads";
+        File downloadsDir = new File(downloads);
+        if (!downloadsDir.exists()) downloadsDir.mkdirs();
+        String installer = downloads + File.separator + "AliexScrapInstaller-" + latestVersion + ".exe";
+
+        DownloadTask task = new DownloadTask(url, installer);
+        ProgressBar progressBar = new ProgressBar();
+        progressBar.progressProperty().bind(task.progressProperty());
+        Stage dialogStage = new Stage();
+        dialogStage.initModality(Modality.APPLICATION_MODAL);
+        dialogStage.setTitle("Đang tải bản cập nhật...");
+        VBox vbox = new VBox(10, new Label("Đang tải bản cập nhật..."), progressBar);
+        vbox.setPadding(new Insets(20));
+        vbox.setAlignment(Pos.CENTER);
+        dialogStage.setScene(new Scene(vbox, 350, 100));
+        dialogStage.setResizable(false);
+
+        task.setOnSucceeded(e -> {
+            dialogStage.close();
+            try {
+                String absPath = new java.io.File(installer).getAbsolutePath();
+                Runtime.getRuntime().exec("cmd /c start \"\" \"" + absPath + "\"");
+                // Thoát để cài: nhớ lượt Search đang chạy (mở lại app thì chạy tiếp), đóng socket như khi tắt app
+                shutdownSearchPanel();
+                closeSocketConnection();
+                System.exit(0);
+            } catch (Exception ex) {
+                AlertUtil.showError("Lỗi", "Không thể chạy file cài đặt: " + ex.getMessage());
+                if (exitOnFailure) Platform.exit();
+            }
+        });
+        task.setOnFailed(e -> {
+            dialogStage.close();
+            Throwable ex = task.getException();
+            if (ex != null) ex.printStackTrace();
+            AlertUtil.showError("Lỗi", "Không thể tải file cập nhật!");
+            if (exitOnFailure) Platform.exit();
+        });
+        new Thread(task).start();
+        dialogStage.showAndWait();
     }
 
     // Task download có progress
@@ -1821,6 +1832,9 @@ public class OldHomePanelController {
     @FXML private VBox configsPanel;
     @FXML private Separator configsSeparator;
     @FXML private Button toggleConfigsButton;
+    @FXML private Button updateSoftwareButton;
+    /** Đang hỏi server version mới nhất (bấm Show Configs liên tục thì không gửi chồng). */
+    private final java.util.concurrent.atomic.AtomicBoolean checkingVersion = new java.util.concurrent.atomic.AtomicBoolean();
     private static final String HIDE_CONFIGS_LABEL = "Hide Configs";
     private static final String SHOW_CONFIGS_LABEL = "Show Configs";
 
@@ -1833,6 +1847,57 @@ public class OldHomePanelController {
         configsSeparator.setVisible(show);
         configsSeparator.setManaged(show);
         toggleConfigsButton.setText(show ? HIDE_CONFIGS_LABEL : SHOW_CONFIGS_LABEL);
+        if (show) checkLatestVersion();
+    }
+
+    /**
+     * Chạy nền: hỏi server version mới nhất (check info như lúc mở app), lưu Latest / LatestVersion rồi cập nhật
+     * nút "Update <bản mới>". Lỗi mạng / server không trả version: giữ kết quả lần check trước.
+     */
+    private void checkLatestVersion() {
+        if (!checkingVersion.compareAndSet(false, true)) return;
+        Thread t = new Thread(() -> {
+            try {
+                CheckInfoResponse info = ApiCall.getInstance().checkInfo(new CheckInfoReq(
+                        VersionUtils.getAppVersionFromResource(), ComputerIdentifier.getDiskSerialNumber(), "newpltool"));
+                if (info != null && info.getLatestVersion() != null && !info.getLatestVersion().trim().isEmpty()) {
+                    prefs.putBoolean("Latest", info.isLatest());
+                    prefs.put("LatestVersion", info.getLatestVersion().trim());
+                }
+            } catch (Exception e) {
+                System.out.println("Check version failed: " + e.getMessage());
+            } finally {
+                checkingVersion.set(false);
+            }
+            Platform.runLater(this::showUpdateSoftwareState);
+        }, "check-latest-version");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Có bản mới hơn thì hiện nút "Update <bản mới>" (vd: Update 1.2.8) ở đầu cột Configs; chưa biết bản mới nhất thì không hiện. */
+    private void showUpdateSoftwareState() {
+        if (updateSoftwareButton == null) return;
+        String latestVersion = prefs.get("LatestVersion", "").trim();
+        boolean show = !latestVersion.isEmpty() && !prefs.getBoolean("Latest", true);
+        updateSoftwareButton.setVisible(show);
+        updateSoftwareButton.setManaged(show);
+        if (show) {
+            updateSoftwareButton.setText("Update v" + latestVersion);
+            updateSoftwareButton.setTooltip(new Tooltip("Cập nhật lên bản " + latestVersion
+                    + " (đang dùng " + VersionUtils.getAppVersionFromResource() + ")"));
+        }
+    }
+
+    /** Nút Update <bản mới>: hỏi lại rồi tải bản mới, cài xong app tự thoát. */
+    @FXML
+    private void onUpdateSoftware() {
+        String latestVersion = prefs.get("LatestVersion", "").trim();
+        if (latestVersion.isEmpty()) return;
+        boolean confirmed = AlertUtil.showConfirmDialog("Update " + latestVersion,
+                "Cập nhật lên bản " + latestVersion + " (đang dùng " + VersionUtils.getAppVersionFromResource()
+                        + ")?\nApp sẽ tải bản cài đặt rồi tự đóng để cài.");
+        if (confirmed) downloadAndInstall(latestVersion, false);
     }
     private static final String LOCAL_RUN_LABEL = "Run Local Product";
 
@@ -1889,33 +1954,6 @@ public class OldHomePanelController {
     /** Gọi khi tắt app: huỷ / nhớ lượt Search đang chạy, dừng Fetch. */
     public void shutdownSearchPanel() {
         if (searchPanelController != null) searchPanelController.shutdown();
-    }
-
-    @FXML
-    private void showAboutPanel() {
-        try {
-            // Load HomePanel.fxml
-            FXMLLoader loader = new FXMLLoader(getClass().getResource("/com/phanduy/aliexscrap/AboutPanel.fxml"));
-            Parent root = loader.load();
-
-
-            // Tạo cửa sổ mới (Stage)
-            Stage settingStage = new Stage();
-            settingStage.getIcons().add(new Image(getClass().getResourceAsStream("/image/aliexscrap.png")));
-            settingStage.setTitle("About");
-            settingStage.setScene(new Scene(root));
-
-            // Căn chỉnh kích thước cửa sổ
-            settingStage.setMinWidth(300);
-            settingStage.setMinHeight(200);
-            settingStage.setResizable(false);
-
-            // Hiển thị cửa sổ (floating panel)
-            settingStage.show();
-
-        } catch (IOException e) {
-            e.printStackTrace();
-        }
     }
 
     private void updateStatusLabelLayout() {

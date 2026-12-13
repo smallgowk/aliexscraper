@@ -64,12 +64,13 @@ public final class SearchHelp {
                 "Mọi cấu hình và nút chạy nằm trên một màn hình, chia làm 3 cột từ trái sang phải. Kéo rộng / hẹp cửa sổ "
                         + "thì chỉ cột Logs co giãn.",
                 item("Configs (cột trái)",
-                        "Nơi chọn cấu hình. Disk SN ở trên cùng, rồi 4 block, từ trên xuống:\n"
+                        "Nơi chọn cấu hình. Trên cùng là chữ Configs (có bản app mới thì bên phải có nút Update kèm số bản mới, vd: Update 1.2.8) và "
+                                + "Disk SN, rồi 4 block, từ trên xuống:\n"
                                 + "• Tìm kiếm sản phẩm: Thị trường, bộ lọc, Root Search Folder, ô Tự chạy tiếp.\n"
                                 + "• Lấy thông tin sản phẩm từ file chứa ids: Local Products.\n"
                                 + "• Output Folders: Output Folder, nơi lưu kết quả của chrome extension và Run Local "
                                 + "Product.\n"
-                                + "• Lấy thông tin chi tiết sản phẩm: Config File, Amz Templates và ô Ignore Cache, dùng cho "
+                                + "• Lấy thông tin chi tiết sản phẩm: Config File, Amz Templates, ô Ignore Cache và nút Clear Cache, dùng cho "
                                 + "mọi cách lấy sản phẩm (tìm kiếm, file chứa ids, chrome extension).\n"
                                 + "Block ở Configs và block cùng tên ở Bảng điều khiển đi với nhau (cùng thứ tự từ trên "
                                 + "xuống): chọn cấu hình bên trái, bấm chạy ở giữa."),
@@ -87,7 +88,9 @@ public final class SearchHelp {
                 item("Hide Configs / Show Configs",
                         "Nút ở đầu Bảng điều khiển, ngang hàng chữ Bảng điều khiển. Bấm Hide Configs để ẩn cột "
                                 + "Configs (cột Logs giãn rộng ra), nút đổi thành Show Configs; bấm Show Configs để hiện "
-                                + "lại. Ẩn Configs không đổi cấu hình nào. Mỗi lần mở app Configs luôn hiện."),
+                                + "lại. Ẩn Configs không đổi cấu hình nào. Mỗi lần mở app Configs luôn hiện.\n"
+                                + "Mỗi lần bấm Show Configs, tool hỏi server bản app mới nhất: có bản mới thì hiện nút "
+                                + "Update <bản mới> (vd: Update 1.2.8) ở đầu cột Configs."),
                 item("Cột Logs (phải)",
                         "Chia đôi:\n"
                                 + "• Logs (nửa trên): ghi chi tiết việc tìm kiếm và lấy thông tin các sản phẩm vừa tìm kiếm. "
@@ -110,6 +113,12 @@ public final class SearchHelp {
                 item("Disk SN",
                         "Mã ổ đĩa của máy, dùng để xác thực máy với server. Chỉ để xem, không sửa được. Khi cần hỗ trợ "
                                 + "về tài khoản thì gửi mã này."),
+                item("Update <bản mới>",
+                        "Nút xanh ở đầu cột Configs, ngang hàng chữ Configs, ghi kèm số bản mới (vd: Update 1.2.8). "
+                                + "Chỉ hiện khi có bản app mới hơn bản đang dùng. Tool kiểm tra lúc mở app và mỗi lần bấm Show "
+                                + "Configs. Bấm nút, xác nhận, tool tải bản cài đặt về thư mục Downloads rồi tự đóng để "
+                                + "cài; lượt Search đang chạy được nhớ lại để mở app thì chạy tiếp. Phiên bản đang dùng "
+                                + "ghi trên thanh tiêu đề cửa sổ."),
                 item("Config File",
                         "File cấu hình dùng khi tạo file sản phẩm để đăng bán. Bắt buộc với mọi cách lấy sản phẩm: "
                                 + "Run, Run Local Product, Start / Run Extension Cache."),
@@ -215,12 +224,16 @@ public final class SearchHelp {
                                 + "• Sản phẩm lỗi được ghi rõ lý do trong Logs.\n"
                                 + "Tool tự dừng khi hết quota request trong ngày. Search và Run không chạy cùng lúc."),
                 item("Ignore Cache",
-                        "Nằm ở cuối block Lấy thông tin chi tiết sản phẩm bên Configs. Áp dụng cho mọi cách lấy "
+                        "Nằm ở cuối block Lấy thông tin chi tiết sản phẩm bên Configs, cạnh nút Clear Cache. Áp dụng cho mọi cách lấy "
                                 + "sản phẩm: nút Run, Run Local Product và chrome extension (Start, Run Extension Cache).\n"
                                 + "Sản phẩm đã lấy được trước đó được lưu cache trên máy, nên chạy lại không tốn request.\n"
                                 + "Tick Ignore Cache để luôn lấy dữ liệu mới từ server cho mọi sản phẩm (tốn request). Kết quả "
                                 + "lấy được sẽ ghi đè cache; sản phẩm lấy lỗi thì giữ cache cũ.\n"
                                 + "Ô này không được nhớ: mỗi lần mở app đều tắt."),
+                item("Clear Cache",
+                        "Nút cùng hàng với ô Ignore Cache. Xoá toàn bộ cache sản phẩm trên máy: sau đó mọi sản phẩm "
+                                + "đều phải lấy lại từ server (tốn request). Khác Ignore Cache ở chỗ xoá hẳn cache cũ, "
+                                + "kể cả khi lượt lấy sau bị lỗi."),
                 item("Lấy thông tin sản phẩm từ file chứa ids: Run Local Product",
                         "Lấy đầy đủ dữ liệu cho các id trong file Local Products, dùng Config File và Amz Templates, lưu "
                                 + "vào Output Folder (block Output Folders). Dòng chữ đậm bên cạnh báo số sản phẩm thành "
@@ -255,11 +268,11 @@ public final class SearchHelp {
                                 + "tạm dừng (có thể tự chạy tiếp khi sang ngày mới, xem ô Tự chạy tiếp) và các nút Run "
                                 + "dừng."),
                 item("Search tốn bao nhiêu request?",
-                        "Mỗi trang kết quả AliExpress (khoảng 60 sản phẩm, tính cả sản phẩm bị bộ lọc bỏ) tốn 1 request. "
+                        "Mỗi trang kết quả AliExpress (khoảng 60 sản phẩm, tính cả sản phẩm bị bộ lọc bỏ) tốn dao động từ 1 - 4 request (đa số là 1,2). "
                                 + "Thỉnh thoảng 1 trang tốn thêm 1-2 request khi AliExpress trả lỗi và tool phải gọi lại."),
                 item("Run, Run Local Product, Start tốn bao nhiêu request?",
-                        "Mỗi sản phẩm chưa có trong cache thường tốn 2 request, 3 request nếu phải lấy phí ship bằng cách "
-                                + "dự phòng. Sản phẩm lấy từ cache không tốn request (trừ khi tick Ignore Cache)."),
+                        "Mỗi sản phẩm chưa có trong cache thường tốn 1 - 6 (đa số là 1,2,3, nếu không lấy được thông tin bằng api của dropship aliex "
+                                + " thì mới tốn nhiều request do phải dùng api cũ). Sản phẩm lấy từ cache không tốn request (trừ khi tick Ignore Cache)."),
                 item("Không tốn request",
                         "Tải lại lịch sử search, ghi nốt sản phẩm vào file, đếm file, mở thư mục.")));
 

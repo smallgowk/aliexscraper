@@ -12,17 +12,6 @@
      Các block của phần Search (SearchProductsPanel.fxml) được gắn vào các ô *Slot khi mở màn hình
      (OldHomePanelController.mountSearchPanel). -->
 <VBox xmlns="http://javafx.com/javafx/8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="com.phanduy.aliexscrap.OldHomePanelController">
-    <MenuBar>
-        <menus>
-            <Menu text="Menus">
-                <items>
-                    <MenuItem text="About" onAction="#showAboutPanel"/>
-                    <MenuItem text="Clear Cache" onAction="#onClearCacheButton"/>
-                </items>
-            </Menu>
-        </menus>
-    </MenuBar>
-
     <HBox spacing="12" VBox.vgrow="ALWAYS">
         <padding>
             <Insets top="10" right="10" bottom="10" left="10"/>
@@ -32,7 +21,14 @@
         <!-- Rộng 520: nội dung block lùi vào 10px (bằng padding của block) mà ô "Tự chạy tiếp..." vẫn nằm trên một dòng -->
         <!-- Ẩn / hiện bằng nút Hide Configs / Show Configs ở Bảng điều khiển -->
         <VBox fx:id="configsPanel" spacing="10" minWidth="520" prefWidth="520" maxWidth="520">
-            <Label text="Configs" style="-fx-font-weight: bold; -fx-font-size: 18px;"/>
+            <!-- Mỗi lần Show Configs là hỏi server version mới nhất: có bản mới thì hiện nút "Update <bản mới>" -->
+            <HBox spacing="10" alignment="CENTER_LEFT">
+                <Label text="Configs" style="-fx-font-weight: bold; -fx-font-size: 18px;" minWidth="-Infinity"/>
+                <Region HBox.hgrow="ALWAYS"/>
+                <Button fx:id="updateSoftwareButton" text="Update" minWidth="-Infinity"
+                        visible="false" managed="false" onAction="#onUpdateSoftware"
+                        style="-fx-background-color: #007acc; -fx-text-fill: white;"/>
+            </HBox>
             <HBox spacing="10" alignment="CENTER_LEFT">
                 <Label text="Disk SN:" minWidth="125"/>
                 <TextField fx:id="diskField" HBox.hgrow="ALWAYS" editable="false"/>
@@ -104,8 +100,13 @@
                     <Button fx:id="browseTemplate1" text="Browse..." onAction="#onBrowserAmzProductTempFile1"/>
                     <Button text="Open" onAction="#onOpenAmzProductTempFile1"/>
                 </HBox>
-                <!-- Ô Ignore Cache của phần Search -->
-                <VBox fx:id="ignoreCacheSlot"/>
+                <!-- Ô Ignore Cache của phần Search, cùng hàng với nút Clear Cache -->
+                <HBox spacing="10" alignment="CENTER_LEFT">
+                    <VBox fx:id="ignoreCacheSlot" alignment="CENTER_LEFT"/>
+                    <!-- Đẩy nút sang phải, thẳng mép phải với nút Open ở hàng trên -->
+                    <Region HBox.hgrow="ALWAYS"/>
+                    <Button text="Clear Cache" minWidth="-Infinity" onAction="#onClearCacheButton"/>
+                </HBox>
             </VBox>
         </VBox>
 

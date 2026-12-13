@@ -130,7 +130,7 @@ public class SearchProductsController {
     /** Kết quả server từ chối vì hết quota request trong ngày (CheckInfoResponse.PRODUCT_LIMIT_IN_DAY). */
     private static final int RESULT_LIMIT_IN_DAY = com.phanduy.aliexscrap.model.response.CheckInfoResponse.PRODUCT_LIMIT_IN_DAY;
     /**
-     * Tự chạy tiếp: lượt tìm dừng vì hết quota ngày (quota tính lại từ 0h theo giờ server) thì cứ mỗi 10 phút
+     * Tự chạy tiếp: lượt tìm dừng vì hết quota ngày (quota làm mới mỗi ngày đúng giờ gói RapidAPI của tài khoản làm mới) thì cứ mỗi 10 phút
      * thử chạy tiếp; server từ chối khi chưa có quota mới, không tốn request.
      */
     private static final long AUTO_RESUME_CHECK_MINUTES = 10;
@@ -704,7 +704,7 @@ public class SearchProductsController {
             if (!b.waitingStart) {
                 log("Chưa có quota request ngày mới để tìm \"" + keyword + "\"" + (autoResumeEnabled
                         ? ": tool tự thử lại mỗi " + AUTO_RESUME_CHECK_MINUTES + " phút (kể cả khi tắt app rồi mở lại)."
-                        : ". Bật \"Tự chạy tiếp\", hoặc khi sang ngày mới thì " + HOW_TO_CONTINUE + "."));
+                        : ". Bật \"Tự chạy tiếp\", hoặc khi quota được làm mới thì " + HOW_TO_CONTINUE + "."));
             }
             b.waitingStart = true;
             saveBatch(b);
@@ -955,7 +955,7 @@ public class SearchProductsController {
                 s.waitingQuotaLogged = true;
                 log("Chưa có quota request ngày mới" + (autoResumeEnabled
                         ? ": tool tự thử chạy tiếp mỗi " + AUTO_RESUME_CHECK_MINUTES + " phút (kể cả khi tắt app rồi mở lại)."
-                        : ". Bật \"Tự chạy tiếp\", hoặc khi sang ngày mới thì " + HOW_TO_CONTINUE + "."));
+                        : ". Bật \"Tự chạy tiếp\", hoặc khi quota được làm mới thì " + HOW_TO_CONTINUE + "."));
             }
             if (STATUS_PAUSED.equals(s.lastStatus)) s.pauseReason = REASON_DAILY_LIMIT;
             persist(s);
@@ -1671,10 +1671,10 @@ public class SearchProductsController {
             log("Tạm dừng: " + toVietnamese(message) + " (" + summary + ")");
             if (autoResumeEnabled && shouldAutoResume(s)) {
                 s.waitingQuotaLogged = REASON_DAILY_LIMIT.equals(s.pauseReason);
-                log("→ Tool sẽ tự chạy tiếp" + (s.waitingQuotaLogged ? " khi sang ngày mới có quota" : "")
+                log("→ Tool sẽ tự chạy tiếp" + (s.waitingQuotaLogged ? " khi quota được làm mới" : "")
                         + " (kể cả khi tắt app rồi mở lại). Muốn chạy ngay: " + HOW_TO_CONTINUE + ".");
             } else {
-                log("→ Muốn tìm thêm: " + HOW_TO_CONTINUE + ". Nếu hết quota request trong ngày thì đợi sang ngày mới.");
+                log("→ Muốn tìm thêm: " + HOW_TO_CONTINUE + ". Nếu hết quota request trong ngày thì đợi quota được làm mới.");
             }
         } else if (STATUS_CANCELLED.equals(status)) {
             log("Đã dừng: " + summary);

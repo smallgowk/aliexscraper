@@ -115,12 +115,12 @@ public final class SearchHelp {
                 item("Disk SN",
                         "Mã ổ đĩa của máy, dùng để xác thực máy với server. Chỉ để xem, không sửa được. Khi cần hỗ trợ "
                                 + "về tài khoản thì gửi mã này."),
-                item("Tự chạy tiếp khi sang ngày mới có quota...",
+                item("Tự chạy tiếp khi có quota trở lại...",
                         "Nằm ngay dưới Disk SN bên Configs, là setting chung cho Search, Run, Run Local Product và "
                                 + "chrome extension.\n"
                                 + "Search: khi tick, tool tự chạy tiếp lượt search gần nhất (không cần bấm Search rồi chọn Chạy "
                                 + "tiếp) nếu lượt đó dừng vì:\n"
-                                + "• Hết quota request trong ngày: chạy tiếp khi sang ngày mới có quota.\n"
+                                + "• Hết quota request trong ngày: chạy tiếp khi quota được làm mới.\n"
                                 + "• Dùng hết số request tối đa của lượt tìm.\n"
                                 + "• Server khởi động lại.\n"
                                 + "• Tắt app khi lượt tìm đang chạy: chạy tiếp khi mở app lại.\n"
@@ -285,7 +285,8 @@ public final class SearchHelp {
 
         list.add(new Section("7. Request và quota", null,
                 item("Quota trong ngày",
-                        "Mỗi tài khoản có số request tối đa mỗi ngày, sang ngày mới (0h giờ Việt Nam) thì có quota mới. "
+                        "Mỗi tài khoản có số request tối đa mỗi ngày. Quota được làm mới mỗi ngày đúng giờ gói RapidAPI của "
+                                + "tài khoản được làm mới (theo giờ đăng ký gói RapidAPI, không phải 0h). "
                                 + "Hết quota thì Search, Run, Run Local Product và chrome extension tạm dừng, cả 4 block ở Bảng "
                                 + "điều khiển bị khoá. Tool hỏi lại server mỗi 10 phút (không tốn request); có quota thì mở "
                                 + "khoá và tự chạy tiếp (xem ô Tự chạy tiếp)."),

@@ -105,7 +105,8 @@ public final class SearchHelp {
                                 + "2. Chọn Thị trường, bộ lọc và Root Search Folder (Configs, block Tìm kiếm sản phẩm).\n"
                                 + "3. Nhập Từ khóa rồi bấm Search (Bảng điều khiển, block Tìm kiếm sản phẩm), đợi tới khi Logs báo \"Hoàn tất\" (hoặc bấm Stop "
                                 + "khi thấy đã đủ sản phẩm). Search chỉ lưu danh sách sản phẩm (ID, tên, ảnh) vào "
-                                + "Root Search Folder\\SearchResults.\n"
+                                + "thư mục mang tên từ khóa trong Root Search Folder\\SearchResults "
+                                + "(vd: SearchResults\\iphone case).\n"
                                 + "4. Bấm Run (Bảng điều khiển, block Lấy thông tin các sản phẩm vừa tìm kiếm): tool lấy đầy đủ dữ liệu (giá, "
                                 + "biến thể, tồn kho, mô tả, phí ship, thông tin shop...) cho từng sản phẩm, lưu vào "
                                 + "Root Search Folder\\SearchProducts.\n"
@@ -186,7 +187,8 @@ public final class SearchHelp {
                         "Thư mục gốc chứa mọi kết quả của tìm kiếm. Tool tự tạo các thư mục con bên dưới nếu chưa có, và "
                                 + "nhớ thư mục bạn chọn cho lần mở app sau. Browse... để chọn, Open để mở trong File Explorer."),
                 item("Dòng \"File trong SearchResults: N\"",
-                        "Số file đang chờ bấm Run trong Root Search Folder\\SearchResults. Tự cập nhật mỗi 2 giây."),
+                        "Số file đang chờ bấm Run trong Root Search Folder\\SearchResults, tính cả file trong các thư "
+                                + "mục từ khóa. Tự cập nhật mỗi 2 giây."),
                 item("Khi nào các ô bị khóa (màu xám)?",
                         "Khi đang Search, đang Run, hoặc lúc mới mở app mà tool đang tải lại lịch sử "
                                 + "search gần nhất. Hết các việc đó thì các ô tự mở lại.")));
@@ -194,6 +196,10 @@ public final class SearchHelp {
         list.add(new Section("4. Các thư mục trong Root Search Folder", null,
                 item("Thư mục SearchResults",
                         "Các file danh sách sản phẩm do Search tạo ra, đang chờ bấm Run.\n"
+                                + "• Mỗi từ khóa có một thư mục riêng mang tên từ khóa, vd: SearchResults\\iphone case. "
+                                + "Tìm nhiều từ khóa thì mỗi từ khóa vào thư mục của nó.\n"
+                                + "• File nằm thẳng trong SearchResults (vd: file bạn tự chép vào, hoặc file của bản tool "
+                                + "cũ) vẫn được Run như thường, và được chạy trước các thư mục từ khóa.\n"
                                 + "• Mỗi file chứa tối đa 60 sản phẩm.\n"
                                 + "• Tên file dạng {từ khóa}_{ngày giờ}_page{số}.xlsx, ví dụ iphone_20261212122819_page1.xlsx.\n"
                                 + "• Sheet1 gồm các cột ProductIds, Title, Image, Delivery, Quality.\n"
@@ -207,7 +213,10 @@ public final class SearchHelp {
                         "File trong SearchResults được tự chuyển sang đây khi Run đã chạy qua hết mọi sản phẩm trong "
                                 + "file (và lấy được ít nhất 1 sản phẩm), để lần sau không chạy lại. Bấm Stop hay hết "
                                 + "quota giữa chừng thì file được giữ lại. Muốn chạy lại file nào thì chép file đó về "
-                                + "SearchResults.")));
+                                + "SearchResults.\n"
+                                + "File trong thư mục từ khóa được chuyển vào thư mục cùng tên bên này, vd: "
+                                + "SearchResults\\iphone case\\x.xlsx → SearchResultFetched\\iphone case\\x.xlsx (tool tự tạo "
+                                + "thư mục nếu chưa có). Thư mục từ khóa bên SearchResults hết file thì tool tự xoá cho gọn.")));
 
         list.add(new Section("5. Bảng điều khiển",
                 "Mỗi block có nút chạy và dòng chữ đậm báo tiến độ ngay bên phải nút.",
@@ -232,6 +241,8 @@ public final class SearchHelp {
                 item("Lấy thông tin các sản phẩm vừa tìm kiếm: Run",
                         "Lấy đầy đủ dữ liệu cho mọi file đang có trong SearchResults, lần lượt từng file, dùng Config File "
                                 + "và Amz Templates ở Configs.\n"
+                                + "• Thứ tự: file nằm thẳng trong SearchResults chạy trước, sau đó mới tới từng thư mục từ "
+                                + "khóa (theo tên thư mục).\n"
                                 + "• File đã chạy qua hết mọi sản phẩm (lấy được ít nhất 1 sản phẩm): tự chuyển sang "
                                 + "SearchResultFetched.\n"
                                 + "• Bấm Stop, hết quota giữa chừng, hoặc chưa lấy được sản phẩm nào: file được giữ lại "

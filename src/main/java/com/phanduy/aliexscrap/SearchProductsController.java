@@ -442,12 +442,61 @@ public class SearchProductsController {
         }
     }
 
-    /** File kết quả search (.xlsx, bỏ file khoá tạm ~$ của Excel) trong Output Folder\SearchResults. */
+    /** File kết quả search (.xlsx, bỏ file khoá tạm ~$ của Excel) nằm ngay trong thư mục (không tính thư mục con). */
     private static File[] listSearchResultFiles(File searchFolder) {
         File[] files = searchFolder.listFiles(f -> f.isFile()
                 && f.getName().toLowerCase().endsWith(".xlsx")
                 && !f.getName().startsWith("~$"));
         return files == null ? new File[0] : files;
+    }
+
+    /** Số tầng thư mục con tối đa được duyệt (chặn vòng lặp do shortcut / junction trỏ ngược lên). */
+    private static final int MAX_SEARCH_FOLDER_DEPTH = 8;
+
+    /**
+     * Mọi file kết quả search trong thư mục, theo thứ tự Run: file lẻ nằm ngay trong thư mục trước (theo thời gian
+     * tạo, cùng lúc thì theo tên), sau đó mới tới từng thư mục con (theo tên, vd: thư mục từ khóa); trong mỗi thư mục
+     * con cũng file lẻ trước rồi mới tới thư mục con của nó.
+     */
+    static List<File> searchResultFilesLooseFirst(File folder) {
+        List<File> out = new ArrayList<>();
+        collectSearchResultFiles(folder, 0, out);
+        return out;
+    }
+
+    private static void collectSearchResultFiles(File folder, int depth, List<File> out) {
+        if (folder == null || !folder.isDirectory() || depth > MAX_SEARCH_FOLDER_DEPTH) return;
+        List<File> loose = new ArrayList<>(Arrays.asList(listSearchResultFiles(folder)));
+        loose.sort(Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
+        out.addAll(loose);
+        File[] subs = folder.listFiles(File::isDirectory);
+        if (subs == null) return;
+        Arrays.sort(subs, Comparator.comparing((File f) -> f.getName().toLowerCase()).thenComparing(File::getName));
+        for (File sub : subs) collectSearchResultFiles(sub, depth + 1, out);
+    }
+
+    /** Tên Windows không cho đặt cho thư mục (từ khóa "con", "aux"... thì thêm "_" phía sau). */
+    private static final Set<String> RESERVED_WINDOWS_NAMES = new HashSet<>(Arrays.asList(
+            "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+            "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9"));
+
+    /** Thư mục riêng của một từ khóa trong SearchResults, vd: SearchResults\iphone case. */
+    static File keywordFolder(File searchResultsFolder, String keyword) {
+        String name = sanitizeFileName(keyword == null ? "" : keyword);
+        if (RESERVED_WINDOWS_NAMES.contains(name.toLowerCase())) name = name + "_";
+        return new File(searchResultsFolder, name);
+    }
+
+    /**
+     * Nơi đặt file khi chuyển sang SearchResultFetched: giữ nguyên thư mục con so với SearchResults,
+     * vd: SearchResults\iphone case\a.xlsx → SearchResultFetched\iphone case\a.xlsx. File lẻ thì nằm ngay trong
+     * SearchResultFetched như trước.
+     */
+    static File fetchedTarget(File file, File searchFolder, File fetchedFolder) {
+        java.nio.file.Path base = searchFolder.getAbsoluteFile().toPath().normalize();
+        java.nio.file.Path path = file.getAbsoluteFile().toPath().normalize();
+        java.nio.file.Path rel = path.startsWith(base) ? base.relativize(path) : path.getFileName();
+        return fetchedFolder.toPath().resolve(rel).toFile();
     }
 
     /** Chạy trên FX thread: hiển thị số file đang có trong Output Folder\SearchResults. */
@@ -458,7 +507,7 @@ public class SearchProductsController {
             return;
         }
         File searchFolder = new File(outputFolder, SEARCH_RESULTS_DIR);
-        int count = searchFolder.isDirectory() ? listSearchResultFiles(searchFolder).length : 0;
+        int count = searchFolder.isDirectory() ? searchResultFilesLooseFirst(searchFolder).size() : 0;
         searchResultsCountLabel.setText("File trong " + SEARCH_RESULTS_DIR + ": " + count);
     }
 
@@ -807,7 +856,8 @@ public class SearchProductsController {
         s.keyword = keyword;
         s.regionOption = regionOption;
         s.outputFolder = outputFolder;
-        s.folder = new File(outputFolder, SEARCH_RESULTS_DIR);
+        // Mỗi từ khóa một thư mục riêng: SearchResults\{từ khóa}
+        s.folder = keywordFolder(new File(outputFolder, SEARCH_RESULTS_DIR), keyword);
         s.adFolder = new File(outputFolder, SEARCH_RESULT_AD_DIR);
         s.filePrefix = sanitizeFileName(keyword) + "_" + new SimpleDateFormat("yyyyMMddHHmmss").format(new Date());
         // Ghi vào sheet Config của file kết quả để Fetching search data lấy đúng thị trường
@@ -1164,7 +1214,7 @@ public class SearchProductsController {
         s.choiceOnly = d.choiceOnly;
         s.fourStarsUp = d.fourStarsUp;
         s.outputFolder = d.outputFolder;
-        s.folder = new File(d.outputFolder, SEARCH_RESULTS_DIR);
+        s.folder = keywordFolder(new File(d.outputFolder, SEARCH_RESULTS_DIR), d.keyword);
         s.adFolder = new File(d.outputFolder, SEARCH_RESULT_AD_DIR);
         s.filePrefix = d.filePrefix;
         s.lastStatus = d.lastStatus;
@@ -1188,7 +1238,7 @@ public class SearchProductsController {
         for (String sub : new String[]{SEARCH_RESULTS_DIR, SEARCH_RESULT_FETCHED_DIR, SEARCH_RESULT_AD_DIR}) {
             File dir = new File(outputFolder, sub);
             if (!dir.isDirectory()) continue;
-            for (File f : listSearchResultFiles(dir)) {
+            for (File f : searchResultFilesLooseFirst(dir)) {
                 try {
                     for (ProductPage page : ExcelReader.readProductIdsFromExcel(f.getAbsolutePath())) {
                         ids.addAll(page.getIds());
@@ -1247,8 +1297,9 @@ public class SearchProductsController {
      */
     private String startFetch(String outputFolder, boolean ignoreCache, String cacheDate, boolean auto) {
         File searchFolder = new File(outputFolder, SEARCH_RESULTS_DIR);
-        File[] found = searchFolder.isDirectory() ? listSearchResultFiles(searchFolder) : new File[0];
-        if (found.length == 0) {
+        // File lẻ ngay trong SearchResults chạy trước, rồi mới tới các thư mục con (thư mục từ khóa)
+        List<File> files = searchResultFilesLooseFirst(searchFolder);
+        if (files.isEmpty()) {
             if (auto) {
                 // Không còn file nào chưa chạy: lượt chờ quota coi như xong
                 FetchResumeStore.clearSearchFetch();
@@ -1257,14 +1308,10 @@ public class SearchProductsController {
             }
             return !searchFolder.isDirectory()
                     ? "Chưa có thư mục " + searchFolder.getAbsolutePath() + " (hãy Search trước)!"
-                    : "Không có file .xlsx nào trong " + searchFolder.getAbsolutePath() + "!";
+                    : "Không có file .xlsx nào trong " + searchFolder.getAbsolutePath() + " (kể cả các thư mục con)!";
         }
         File productFolder = new File(outputFolder, SEARCH_PRODUCTS_DIR);
         if (!auto) prefs.put("searchOutputFolder", outputFolder);
-
-        // Theo thứ tự tạo file (page 1, 2, ...), cùng thời điểm thì theo tên
-        List<File> files = new ArrayList<>(Arrays.asList(found));
-        files.sort(Comparator.comparingLong(File::lastModified).thenComparing(File::getName));
 
         // Màn hình chính đặt thư mục xuất = SearchProducts (Configs.updateDataPath tự tạo nếu chưa có)
         String error = localFileRunner.beginExternalRun(productFolder.getAbsolutePath());
@@ -1346,6 +1393,7 @@ public class SearchProductsController {
         AtomicInteger failed = new AtomicInteger();
         final int total = totalProducts;
         File fetchedFolder = new File(productFolder.getParentFile(), SEARCH_RESULT_FETCHED_DIR);
+        File searchFolder = new File(productFolder.getParentFile(), SEARCH_RESULTS_DIR);
         int filesDone = 0;
         String endNote = null;
 
@@ -1385,7 +1433,7 @@ public class SearchProductsController {
                 filesDone++;
                 log("  → xong: thành công " + fileSuccess.get() + "/" + fileTotals[i]
                         + (fileFailed.get() > 0 ? ", lỗi " + fileFailed.get() : ""));
-                moveToFetched(file, fetchedFolder);
+                moveToFetched(file, searchFolder, fetchedFolder);
             } else if (result == null) {
                 log("  → giữ file trong " + SEARCH_RESULTS_DIR + " (" + keepReason + ", lần Fetch sau sẽ chạy lại)"
                         + ": thành công " + fileSuccess.get() + "/" + fileTotals[i]
@@ -1439,16 +1487,44 @@ public class SearchProductsController {
 
     private static final String QUOTA_END_NOTE = "Dừng: đã hết quota request trong ngày.";
 
-    /** Chuyển file search đã Fetching xong sang SearchResultFetched (cùng thư mục Output). */
-    private void moveToFetched(File file, File fetchedFolder) {
+    /**
+     * Chuyển file search đã Fetching xong sang SearchResultFetched (cùng thư mục Output). File nằm trong thư mục con
+     * (vd: thư mục từ khóa) thì tạo thư mục cùng tên trong SearchResultFetched trước rồi mới chuyển vào; thư mục con
+     * bên SearchResults không còn gì thì xoá đi cho gọn.
+     */
+    private void moveToFetched(File file, File searchFolder, File fetchedFolder) {
+        File target = fetchedTarget(file, searchFolder, fetchedFolder);
+        File targetDir = target.getParentFile();
+        String shownDir = SEARCH_RESULT_FETCHED_DIR + (targetDir.equals(fetchedFolder) ? ""
+                : File.separator + fetchedFolder.toPath().relativize(targetDir.toPath()));
         try {
-            java.nio.file.Files.createDirectories(fetchedFolder.toPath());
-            java.nio.file.Files.move(file.toPath(), new File(fetchedFolder, file.getName()).toPath(),
+            java.nio.file.Files.createDirectories(targetDir.toPath());
+            java.nio.file.Files.move(file.toPath(), target.toPath(),
                     java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-            log("  → đã chuyển " + file.getName() + " sang " + SEARCH_RESULT_FETCHED_DIR);
+            log("  → đã chuyển " + file.getName() + " sang " + shownDir);
         } catch (IOException e) {
-            log("  → không chuyển được " + file.getName() + " sang " + SEARCH_RESULT_FETCHED_DIR + ": " + e
+            log("  → không chuyển được " + file.getName() + " sang " + shownDir + ": " + e
                     + " (file đang mở trong Excel?). Lần Fetching sau sẽ chạy lại file này.");
+            return;
+        }
+        removeEmptyFolders(file.getParentFile(), searchFolder);
+    }
+
+    /** Xoá thư mục con đã trống của SearchResults (từ dưới lên), không bao giờ xoá chính SearchResults. */
+    static void removeEmptyFolders(File dir, File searchFolder) {
+        java.nio.file.Path base = searchFolder.getAbsoluteFile().toPath().normalize();
+        File current = dir;
+        while (current != null) {
+            java.nio.file.Path p = current.getAbsoluteFile().toPath().normalize();
+            if (!p.startsWith(base) || p.equals(base)) return;
+            String[] left = current.list();
+            if (left == null || left.length > 0) return;
+            try {
+                java.nio.file.Files.delete(p); // chỉ xoá được thư mục trống
+            } catch (IOException e) {
+                return;
+            }
+            current = current.getParentFile();
         }
     }
 
@@ -1890,7 +1966,8 @@ public class SearchProductsController {
                     s.choiceOnly, s.fourStarsUp);
             s.filesWritten++;
             updateSearchProgress(s);
-            log("Page " + s.filePage + ": đã lưu " + chunk.size() + " id" + note + " → " + s.filePrefix + "_page"
+            log("Page " + s.filePage + ": đã lưu " + chunk.size() + " id" + note + " → " + SEARCH_RESULTS_DIR
+                    + File.separator + s.folder.getName() + File.separator + s.filePrefix + "_page"
                     + s.filePage + ".xlsx (tổng " + s.totalSaved + ")");
         } catch (IOException e) {
             log("Lỗi ghi file page " + s.filePage + ": " + e.getMessage());
@@ -2028,6 +2105,8 @@ public class SearchProductsController {
     private int writeIdsFile(File folder, String filePrefix, int filePage, List<String[]> rows,
                              String region, String locale, boolean choiceOnly,
                              boolean fourStarsUp) throws IOException {
+        // Thư mục từ khóa bị xoá giữa chừng (vd: đã Run hết file và tool dọn thư mục trống): tạo lại
+        if (!folder.isDirectory()) folder.mkdirs();
         File file = new File(folder, filePrefix + "_page" + filePage + ".xlsx");
         String[] headers = {"ProductIds", "Title", "Image", "Delivery", "Quality"};
         try (XSSFWorkbook workbook = new XSSFWorkbook();

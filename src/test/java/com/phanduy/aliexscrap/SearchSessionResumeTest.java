@@ -50,7 +50,7 @@ class SearchSessionResumeTest {
         assertEquals(3000, back.totalSaved);
         assertEquals("DAILY_LIMIT", back.pauseReason);
         assertTrue(back.fourStarsUp);
-        assertEquals(new File("D:\\Out", "SearchResults"), back.folder);
+        assertEquals(new File("D:\\Out\\SearchResults", "iphone case"), back.folder, "results go to the keyword folder");
         assertEquals(new File("D:\\Out", "SearchResultAd"), back.adFolder);
         assertTrue(back.seenIds.contains("1"));
         assertTrue(back.seenAdIds.contains("2"));
